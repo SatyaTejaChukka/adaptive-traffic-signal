@@ -1,4 +1,3 @@
-
 # Python bytecode
 *.pyc
 *.py[cod]
@@ -9,51 +8,17 @@ __pycache__/
 venv/
 ENV/
 
-# Weight files
-# bin/
+# Testing & lint caches
+.pytest_cache/
+.ruff_cache/
+.cache/
+.coverage
+htmlcov/
 
-# Sample image data
-sample_img/*.jpg
-!sample_img/sample_*.jpg
-sample_img/out/*
-
-# Annotated test results
-results/
-
-# Intermediate training data
-backup/
-tfnet/yolo/parse-history.txt
-tfnet/yolo/*.parsed
-*.txt
-!requirements*.txt
-*.pb
-/profile
-/test.py
-
-# Built cython files
-darkflow/cython_utils/*.pyd
-darkflow/cython_utils/*.c
-
-# Scratch and local development
+# Local artifacts & backups
 *_backup.py
 .vscode/
-
-#egg-info
-darkflow.egg-info/
-
-#Other build stuff
 build/
-
-#TensorBoard logs
-summary/
-
-#Built graphs
-built_graph/
-
-#Training checkpoints
-ckpt/*
-
-#pytest cache
-.cache/
-
-./venv
+dist/
+*.egg-info/
+results/
