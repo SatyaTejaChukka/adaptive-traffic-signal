@@ -1,14 +1,14 @@
 """
 Reward computation module for SeepageRL.
-Routes duration-normalized SMDP vector rewards across Throughput, Waiting Penalty,
-and Class Priority heads, with scalarization support for legacy and ablation baselines.
+Routes duration-normalized SMDP vector rewards across Commuter Clearance, Fairness/Delay,
+and Heavy-Freight Progression heads, with scalarization support for baselines.
 """
 
 from typing import Dict, Optional
 import numpy as np
 
 from rl_state import SeepageParams
-from rl_agent import compute_smdp_vector_reward, CANONICAL_PROFILES
+from rl_agent import CANONICAL_PROFILES, compute_smdp_vector_reward
 
 
 def compute_vector_reward(
@@ -19,8 +19,11 @@ def compute_vector_reward(
     elapsed_dt: float,
     phase_switched: bool,
     params: SeepageParams = SeepageParams(),
+    max_wait_sec: float = 0.0,
+    cumulative_hv_wait_sec: Optional[float] = None,
+    wasted_green_sec: float = 0.0,
 ) -> np.ndarray:
-    """Computes the 3-component duration-normalized SMDP reward vector [r_tp, r_wait, r_prio]."""
+    """Computes the 3-component duration-normalized SMDP reward vector."""
     return compute_smdp_vector_reward(
         discharged_counts_by_class=discharged_counts_by_class,
         cumulative_queue_pcu_sec=cumulative_queue_pcu_sec,
@@ -29,22 +32,17 @@ def compute_vector_reward(
         elapsed_dt=elapsed_dt,
         phase_switched=phase_switched,
         params=params,
+        max_wait_sec=max_wait_sec,
+        cumulative_hv_wait_sec=cumulative_hv_wait_sec,
+        wasted_green_sec=wasted_green_sec,
     )
 
 
-def scalarize_vector_reward(reward_vec: np.ndarray, profile_name: str = "balanced") -> float:
-    """Scalarizes a 3-component reward vector using canonical profile weights."""
-    weights = CANONICAL_PROFILES.get(profile_name, CANONICAL_PROFILES["balanced"])
-    return float(np.dot(reward_vec, weights))
-
-
-# Backward compatibility shim for legacy tests or baselines
-def compute_reward(queue_counts, waiting_times, phase_changed, previous_queue_counts=None, illegal_state=False):
-    total_queue = float(sum(queue_counts.values()))
-    total_wait = float(sum(waiting_times.values()))
-    r = -(total_queue + 0.1 * total_wait)
-    if phase_changed:
-        r -= 1.0
-    if illegal_state:
-        r -= 50.0
-    return r
+def scalarize_vector_reward(
+    reward_vec: np.ndarray,
+    profile_name: str = "balanced",
+    weights: Optional[np.ndarray] = None,
+) -> float:
+    """Scalarizes a 3-component reward vector using profile weights or custom vector."""
+    w = weights if weights is not None else CANONICAL_PROFILES.get(profile_name, CANONICAL_PROFILES["balanced"])
+    return float(np.dot(reward_vec, w))
