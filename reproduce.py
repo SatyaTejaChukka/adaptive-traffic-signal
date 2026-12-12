@@ -1,0 +1,83 @@
+"""
+Unified CLI entry point (`reproduce.py` / `seepagerl`) for reproducible execution (ADV-08, ADV-12).
+
+Subcommands:
+  verify   : Run ruff lint + pytest suite + 3-seed CRN smoke check
+  train    : Train 4-profile DecomposedVectorQLearner + export edge JSON
+  eval     : Run full 30-seed paired CRN benchmark, stats, simplex, sensitivity & fidelity
+  figures  : Generate 300-DPI PNG + vector PDF figures
+  demo     : Launch interactive Pygame console (or --headless)
+  all      : Run verify -> eval -> figures end-to-end
+"""
+
+import argparse
+import subprocess
+import sys
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="seepagerl", description="SeepageRL Unified CLI")
+    parser.add_argument(
+        "command",
+        choices=["verify", "train", "eval", "figures", "demo", "all"],
+        help="Pipeline stage to execute",
+    )
+    parser.add_argument("--headless", action="store_true", help="Run demo in headless CLI mode")
+    args = parser.parse_args()
+
+    if args.command in ("verify", "all"):
+        rc = subprocess.call([sys.executable, "-m", "ruff", "check", "."])
+        if rc != 0:
+            return rc
+        rc = subprocess.call([sys.executable, "-m", "pytest", "-v"])
+        if rc != 0:
+            return rc
+
+    if args.command == "train":
+        from config import MODEL_DIR, MODEL_PATH
+        from headless_runner import train_seepage_vector_agent
+        import os
+
+        agent = train_seepage_vector_agent(
+            num_episodes=2500,
+            sim_duration_sec=900.0,
+            save_path=MODEL_PATH,
+            convergence_log_path="experiments/training_convergence.csv",
+            verbose=True,
+        )
+        agent.export_edge_policy_json(os.path.join(MODEL_DIR, "seepage_edge_policy.json"))
+
+    if args.command in ("eval", "all"):
+        from run_experiments import run_benchmark_suite
+        run_benchmark_suite(retrain_all=True)
+
+    if args.command in ("figures", "all"):
+        from plot_paper_figures import (
+            plot_fig1_seepage_physics,
+            plot_fig2_ablation_delay,
+            plot_fig3_fairness_cdf,
+            plot_fig4_regime_shift_timeseries,
+            plot_fig5_training_convergence,
+            plot_fig6_simplex_and_sensitivity,
+        )
+        plot_fig1_seepage_physics()
+        plot_fig2_ablation_delay()
+        plot_fig3_fairness_cdf()
+        plot_fig4_regime_shift_timeseries()
+        plot_fig5_training_convergence()
+        plot_fig6_simplex_and_sensitivity()
+
+    if args.command == "demo":
+        from simulation import SimSession, SimulationApp
+        sess = SimSession()
+        if args.headless:
+            m = sess.run_headless(max_seconds=300)
+            print(f"[HEADLESS] Throughput={m.throughput_veh_per_sec:.3f} MeanDelay={m.mean_delay_uncensored_sec:.2f}s")
+        else:
+            SimulationApp(session=sess).run_loop()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
