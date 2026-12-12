@@ -1,587 +1,273 @@
 """
-SeepageRL: Premium Interactive Traffic Signal Simulation & Research Cockpit.
+SeepageRL: Unified Single-Threaded Interactive Research Console & Visualizer.
 
-Features:
-  - Fits standard 1080p (and 125%/150% scaled) desktop displays (1480 x 800 layout)
-  - Uniform-scaled simulation viewport with realistic drop-shadows and brake lights
-  - Dynamic traffic signal bloom halos and modern floating countdown badges
-  - Stop-line "Bike Box" seepage reservoirs with animated lateral filtering markers
-  - 420px Dark Glassmorphism Research Cockpit (Pillars 1, 2, 3 XAI & Tipping Points)
-  - Bottom Analytics & Interactive Operator Ribbon with clickable buttons and hotkeys
+Fixes applied:
+  - BUG-08: Wraps `HeadlessTrafficEnv` directly as the single physics & decision truth
+  - BUG-09: Zero recursion (`repeat()` removed), cached sprites, bounded queue rendering
+  - BUG-10: Live dynamic signal countdown badges (never frozen at "30")
+  - BUG-11: Single-threaded accumulator loop, side-effect-free imports, pathlib assets,
+            cross-platform font fallbacks, and `--headless` CLI mode
+  - BUG-12 / GAP-09: Wait warning auroras, visual 2W seepage in bike boxes, vehicle class badges,
+                     fixed brake lights, decision-source badge, signed attribution bar, and sparkline
 """
 
-import atexit
+from dataclasses import dataclass
+import argparse
 import math
 import os
-import random
+from pathlib import Path
 import sys
-import threading
-import time
-from typing import Dict, List, Tuple, Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-import pygame
 import numpy as np
 
 from config import (
-    ACTION_SPACE,
-    CANONICAL_PROFILES,
-    CLEAR_TIME_CUTOFFS,
-    DEFAULT_GREEN_DURATION,
+    APPROACH_ORDER,
     ENABLE_STARVATION_MASK,
-    GAMMA,
-    GREEN_DURATION_OPTIONS,
+    GREEN_MODE_SPECS,
     MAX_GREEN_DURATION,
-    MIN_GREEN_DURATION,
     MODEL_PATH,
     PCU_WEIGHTS,
-    PRIORITY_WEIGHTS,
     PROFILE_METADATA,
     STARVATION_WAIT_THRESHOLD,
     TRAFFIC_PROFILE,
     USE_RL,
-    WAIT_TIME_CUTOFFS,
-    YELLOW_DURATION,
 )
-from rl_state import (
-    SeepageParams,
-    StateTuple,
-    build_seepage_rl_state,
-    compute_seepage_clear_time,
-    invert_clear_time_to_vehicles,
-)
+from counterfactual_explainer import CounterfactualIntrospector, CounterfactualReport
+from headless_runner import HeadlessTrafficEnv
 from rl_agent import (
+    NUM_ACTIONS,
     DecomposedVectorQLearner,
     compute_starvation_mask,
+    is_starvation_mask_active,
 )
-from counterfactual_explainer import (
-    CounterfactualIntrospector,
-    CounterfactualReport,
-)
+from rl_state import SeepageParams, compute_seepage_clear_time
 
-# ---------------------------------------------------------
-# Screen Layout Dimensions (Fits 1536 x 864 and 1920 x 1080)
-# ---------------------------------------------------------
+ROOT_DIR = Path(__file__).resolve().parent
+IMAGES_DIR = ROOT_DIR / "images"
+
+# Native canvas & screen layout
 SIM_NATIVE_W = 1400
 SIM_NATIVE_H = 800
-
-# Viewport on screen (exact 1.75 aspect ratio maintained)
 VIEW_W = 1060
 VIEW_H = 606
 BOTTOM_H = 194
 SIDEBAR_W = 420
+WINDOW_WIDTH = VIEW_W + SIDEBAR_W
+WINDOW_HEIGHT = VIEW_H + BOTTOM_H
 
-WINDOW_WIDTH = VIEW_W + SIDEBAR_W   # 1480 px
-WINDOW_HEIGHT = VIEW_H + BOTTOM_H   # 800 px
+SCENARIO_CYCLE = ["S1_2W_SURGE", "S2_BALANCED", "S3_FREIGHT", "S4_REGIME_SHIFT"]
 
-# ---------------------------------------------------------
-# Global Simulation State
-# ---------------------------------------------------------
-simTime = 300
-timeElapsed = 0
-simulationPaused = False
-playbackSpeed = 1.0  # 0.5x, 1.0x, 2.0x, 4.0x
-
-currentGreen = 0     # 0: right (EW), 1: down (NS), 2: left (EW), 3: up (NS)
-nextGreen = 1
-currentYellow = 0
-phaseChangeInProgress = False
-lastPlannedGreenTime = DEFAULT_GREEN_DURATION
-cycleTimeCounter = 0
-
-redElapsed = {"NS": 0.0, "EW": 0.0}
-waitingTimeByDirection = {"right": 0.0, "down": 0.0, "left": 0.0, "up": 0.0}
-
-activeProfileName = TRAFFIC_PROFILE
-starvationMaskActive = ENABLE_STARVATION_MASK
-controllerModeRL = USE_RL
-
-lastDecisionReport: Optional[CounterfactualReport] = None
-lastDecisionDetails = "Initializing AI Agent..."
-
-# Historical metrics tracking for bottom analytics
-throughputHistory: List[float] = [0.0] * 30
-delayHistory: List[float] = [0.0] * 30
-
-# Intersection Parameters
-noOfSignals = 4
-noOfLanes = 2
-gap = 15
-gap2 = 15
-rotationAngle = 3
-
-vehicleTypes = {0: "car", 1: "bus", 2: "truck", 3: "rickshaw", 4: "bike"}
-directionNumbers = {0: "right", 1: "down", 2: "left", 3: "up"}
-phaseToGroup = {0: 1, 1: 0, 2: 1, 3: 0}  # 0,2 are EW (Group 1); 1,3 are NS (Group 0)
-groupToPhases = {0: (1, 3), 1: (0, 2)}
-
-speeds = {"car": 2.25, "bus": 1.8, "truck": 1.8, "rickshaw": 2.0, "bike": 2.5}
-x_coords = {"right": [0, 0, 0], "down": [755, 727, 697], "left": [1400, 1400, 1400], "up": [602, 627, 657]}
-y_coords = {"right": [348, 370, 398], "down": [0, 0, 0], "left": [498, 466, 436], "up": [800, 800, 800]}
-
-stopLines = {"right": 590, "down": 330, "left": 800, "up": 535}
-defaultStop = {"right": 580, "down": 320, "left": 810, "up": 545}
-stops = {"right": [580, 580, 580], "down": [320, 320, 320], "left": [810, 810, 810], "up": [545, 545, 545]}
-mid = {"right": {"x": 705, "y": 445}, "down": {"x": 695, "y": 450}, "left": {"x": 695, "y": 425}, "up": {"x": 695, "y": 400}}
-
-# Coordinates on native 1400x800 canvas
-signalCoods = [(530, 230), (810, 230), (810, 570), (530, 570)]
-signalTimerCoods = [(530, 205), (810, 205), (810, 545), (530, 545)]
-vehicleCountCoods = [(475, 205), (885, 205), (885, 545), (475, 545)]
-
-# Vehicle containers
-vehicles: Dict[str, Dict[Any, Any]] = {
-    "right": {0: [], 1: [], 2: [], "crossed": 0},
-    "down": {0: [], 1: [], 2: [], "crossed": 0},
-    "left": {0: [], 1: [], 2: [], "crossed": 0},
-    "up": {0: [], 1: [], 2: [], "crossed": 0},
-}
-
-# Instantiate AI Agents and Explainer
-seepageParams = SeepageParams()
-rlAgent = DecomposedVectorQLearner(active_profile=activeProfileName, gamma=GAMMA)
-if os.path.exists(MODEL_PATH):
-    rlAgent.load(MODEL_PATH)
-    print(f"Loaded SeepageRL Vector Q-Bank from {MODEL_PATH}")
-
-introspector = CounterfactualIntrospector(params=seepageParams)
-
-# Pygame Setup
-pygame.init()
-simulation = pygame.sprite.Group()
+# Mapping between SimCore 4 approaches and visual canvas directions
+APPROACH_TO_DIR = {"North": "down", "South": "up", "West": "right", "East": "left"}
+DIR_TO_APPROACH = {v: k for k, v in APPROACH_TO_DIR.items()}
 
 
-class TrafficSignal:
-    def __init__(self, red, yellow, green):
-        self.red = red
-        self.yellow = yellow
-        self.green = green
-        self.signalText = "30"
-        self.totalGreenTime = 0
+class SimSession:
+    """
+    Side-effect-free simulation session wrapping `HeadlessTrafficEnv` (`SimCore`).
+    Can be stepped deterministically in headless tests or driven by Pygame at 60 FPS.
+    """
 
-
-signals: List[TrafficSignal] = []
-
-
-class Vehicle(pygame.sprite.Sprite):
-    def __init__(self, lane, vehicleClass, direction_number, direction, will_turn):
-        super().__init__()
-        self.lane = lane
-        self.vehicleClass = vehicleClass
-        self.speed = speeds[vehicleClass]
-        self.direction_number = direction_number
-        self.direction = direction
-        self.x = float(x_coords[direction][lane])
-        self.y = float(y_coords[direction][lane])
-        self.crossed = 0
-        self.willTurn = will_turn
-        self.turned = 0
-        self.rotateAngle = 0
-        self.waitTime = 0.0
-        self.isBraking = False
-
-        vehicles[direction][lane].append(self)
-        self.index = len(vehicles[direction][lane]) - 1
-
-        path = f"images/{direction}/{vehicleClass}.png"
-        self.originalImage = pygame.image.load(path)
-        self.currentImage = pygame.image.load(path)
-
-        if direction == "right":
-            if len(vehicles[direction][lane]) > 1 and vehicles[direction][lane][self.index - 1].crossed == 0:
-                self.stop = vehicles[direction][lane][self.index - 1].stop - vehicles[direction][lane][self.index - 1].currentImage.get_rect().width - gap
-            else:
-                self.stop = defaultStop[direction]
-            temp = self.currentImage.get_rect().width + gap
-            x_coords[direction][lane] -= temp
-            stops[direction][lane] -= temp
-        elif direction == "left":
-            if len(vehicles[direction][lane]) > 1 and vehicles[direction][lane][self.index - 1].crossed == 0:
-                self.stop = vehicles[direction][lane][self.index - 1].stop + vehicles[direction][lane][self.index - 1].currentImage.get_rect().width + gap
-            else:
-                self.stop = defaultStop[direction]
-            temp = self.currentImage.get_rect().width + gap
-            x_coords[direction][lane] += temp
-            stops[direction][lane] += temp
-        elif direction == "down":
-            if len(vehicles[direction][lane]) > 1 and vehicles[direction][lane][self.index - 1].crossed == 0:
-                self.stop = vehicles[direction][lane][self.index - 1].stop - vehicles[direction][lane][self.index - 1].currentImage.get_rect().height - gap
-            else:
-                self.stop = defaultStop[direction]
-            temp = self.currentImage.get_rect().height + gap
-            y_coords[direction][lane] -= temp
-            stops[direction][lane] -= temp
-        elif direction == "up":
-            if len(vehicles[direction][lane]) > 1 and vehicles[direction][lane][self.index - 1].crossed == 0:
-                self.stop = vehicles[direction][lane][self.index - 1].stop + vehicles[direction][lane][self.index - 1].currentImage.get_rect().height + gap
-            else:
-                self.stop = defaultStop[direction]
-            temp = self.currentImage.get_rect().height + gap
-            y_coords[direction][lane] += temp
-            stops[direction][lane] -= temp
-
-        simulation.add(self)
-
-    def move(self):
-        old_x, old_y = self.x, self.y
-
-        if self.direction == "right":
-            if self.crossed == 0 and self.x + self.currentImage.get_rect().width > stopLines[self.direction]:
-                self.crossed = 1
-                vehicles[self.direction]["crossed"] += 1
-            if self.willTurn == 1:
-                if self.crossed == 0 or self.x + self.currentImage.get_rect().width < mid[self.direction]["x"]:
-                    if (self.x + self.currentImage.get_rect().width <= self.stop or (currentGreen == 0 and currentYellow == 0) or self.crossed == 1) and (self.index == 0 or self.x + self.currentImage.get_rect().width < (vehicles[self.direction][self.lane][self.index - 1].x - gap2) or vehicles[self.direction][self.lane][self.index - 1].turned == 1):
-                        self.x += self.speed
-                else:
-                    if self.turned == 0:
-                        self.rotateAngle += rotationAngle
-                        self.currentImage = pygame.transform.rotate(self.originalImage, -self.rotateAngle)
-                        self.x += 2.0
-                        self.y += 1.8
-                        if self.rotateAngle == 90:
-                            self.turned = 1
-                    else:
-                        if self.index == 0 or self.y + self.currentImage.get_rect().height < (vehicles[self.direction][self.lane][self.index - 1].y - gap2) or self.x + self.currentImage.get_rect().width < (vehicles[self.direction][self.lane][self.index - 1].x - gap2):
-                            self.y += self.speed
-            else:
-                if (self.x + self.currentImage.get_rect().width <= self.stop or self.crossed == 1 or (currentGreen == 0 and currentYellow == 0)) and (self.index == 0 or self.x + self.currentImage.get_rect().width < (vehicles[self.direction][self.lane][self.index - 1].x - gap2) or (vehicles[self.direction][self.lane][self.index - 1].turned == 1)):
-                    self.x += self.speed
-
-        elif self.direction == "down":
-            if self.crossed == 0 and self.y + self.currentImage.get_rect().height > stopLines[self.direction]:
-                self.crossed = 1
-                vehicles[self.direction]["crossed"] += 1
-            if self.willTurn == 1:
-                if self.crossed == 0 or self.y + self.currentImage.get_rect().height < mid[self.direction]["y"]:
-                    if (self.y + self.currentImage.get_rect().height <= self.stop or (currentGreen == 1 and currentYellow == 0) or self.crossed == 1) and (self.index == 0 or self.y + self.currentImage.get_rect().height < (vehicles[self.direction][self.lane][self.index - 1].y - gap2) or vehicles[self.direction][self.lane][self.index - 1].turned == 1):
-                        self.y += self.speed
-                else:
-                    if self.turned == 0:
-                        self.rotateAngle += rotationAngle
-                        self.currentImage = pygame.transform.rotate(self.originalImage, -self.rotateAngle)
-                        self.x -= 2.5
-                        self.y += 2.0
-                        if self.rotateAngle == 90:
-                            self.turned = 1
-                    else:
-                        if self.index == 0 or self.x > (vehicles[self.direction][self.lane][self.index - 1].x + vehicles[self.direction][self.lane][self.index - 1].currentImage.get_rect().width + gap2) or self.y < (vehicles[self.direction][self.lane][self.index - 1].y - gap2):
-                            self.x -= self.speed
-            else:
-                if (self.y + self.currentImage.get_rect().height <= self.stop or self.crossed == 1 or (currentGreen == 1 and currentYellow == 0)) and (self.index == 0 or self.y + self.currentImage.get_rect().height < (vehicles[self.direction][self.lane][self.index - 1].y - gap2) or (vehicles[self.direction][self.lane][self.index - 1].turned == 1)):
-                    self.y += self.speed
-
-        elif self.direction == "left":
-            if self.crossed == 0 and self.x < stopLines[self.direction]:
-                self.crossed = 1
-                vehicles[self.direction]["crossed"] += 1
-            if self.willTurn == 1:
-                if self.crossed == 0 or self.x > mid[self.direction]["x"]:
-                    if (self.x >= self.stop or (currentGreen == 2 and currentYellow == 0) or self.crossed == 1) and (self.index == 0 or self.x > (vehicles[self.direction][self.lane][self.index - 1].x + vehicles[self.direction][self.lane][self.index - 1].currentImage.get_rect().width + gap2) or vehicles[self.direction][self.lane][self.index - 1].turned == 1):
-                        self.x -= self.speed
-                else:
-                    if self.turned == 0:
-                        self.rotateAngle += rotationAngle
-                        self.currentImage = pygame.transform.rotate(self.originalImage, -self.rotateAngle)
-                        self.x -= 1.8
-                        self.y -= 2.5
-                        if self.rotateAngle == 90:
-                            self.turned = 1
-                    else:
-                        if self.index == 0 or self.y > (vehicles[self.direction][self.lane][self.index - 1].y + vehicles[self.direction][self.lane][self.index - 1].currentImage.get_rect().height + gap2) or self.x > (vehicles[self.direction][self.lane][self.index - 1].x + gap2):
-                            self.y -= self.speed
-            else:
-                if (self.x >= self.stop or self.crossed == 1 or (currentGreen == 2 and currentYellow == 0)) and (self.index == 0 or self.x > (vehicles[self.direction][self.lane][self.index - 1].x + vehicles[self.direction][self.lane][self.index - 1].currentImage.get_rect().width + gap2) or (vehicles[self.direction][self.lane][self.index - 1].turned == 1)):
-                    self.x -= self.speed
-
-        elif self.direction == "up":
-            if self.crossed == 0 and self.y < stopLines[self.direction]:
-                self.crossed = 1
-                vehicles[self.direction]["crossed"] += 1
-            if self.willTurn == 1:
-                if self.crossed == 0 or self.y > mid[self.direction]["y"]:
-                    if (self.y >= self.stop or (currentGreen == 3 and currentYellow == 0) or self.crossed == 1) and (self.index == 0 or self.y > (vehicles[self.direction][self.lane][self.index - 1].y + vehicles[self.direction][self.lane][self.index - 1].currentImage.get_rect().height + gap2) or vehicles[self.direction][self.lane][self.index - 1].turned == 1):
-                        self.y -= self.speed
-                else:
-                    if self.turned == 0:
-                        self.rotateAngle += rotationAngle
-                        self.currentImage = pygame.transform.rotate(self.originalImage, -self.rotateAngle)
-                        self.x += 1.0
-                        self.y -= 1.0
-                        if self.rotateAngle == 90:
-                            self.turned = 1
-                    else:
-                        if self.index == 0 or self.x < (vehicles[self.direction][self.lane][self.index - 1].x - vehicles[self.direction][self.lane][self.index - 1].currentImage.get_rect().width - gap2) or self.y > (vehicles[self.direction][self.lane][self.index - 1].y + gap2):
-                            self.x += self.speed
-            else:
-                if (self.y >= self.stop or self.crossed == 1 or (currentGreen == 3 and currentYellow == 0)) and (self.index == 0 or self.y > (vehicles[self.direction][self.lane][self.index - 1].y + vehicles[self.direction][self.lane][self.index - 1].currentImage.get_rect().height + gap2) or (vehicles[self.direction][self.lane][self.index - 1].turned == 1)):
-                    self.y -= self.speed
-
-        # Detect braking/stopped state for animated brake lights
-        self.isBraking = (self.crossed == 0 and abs(self.x - old_x) < 0.1 and abs(self.y - old_y) < 0.1)
-
-
-# ---------------------------------------------------------
-# Telemetry Aggregation for Pillars 1, 2, 3
-# ---------------------------------------------------------
-def get_approach_queue_snapshots() -> Dict[str, List[Dict[str, Any]]]:
-    approach_map = {
-        "North": "down",
-        "South": "up",
-        "West": "right",
-        "East": "left",
-    }
-    snapshots: Dict[str, List[Dict[str, Any]]] = {"North": [], "South": [], "East": [], "West": []}
-    for app_name, dir_name in approach_map.items():
-        for lane in range(3):
-            for v in vehicles[dir_name][lane]:
-                if v.crossed == 0:
-                    snapshots[app_name].append({
-                        "vehicle_class": v.vehicleClass,
-                        "wait_time": v.waitTime,
-                    })
-    return snapshots
-
-
-def get_direction_queue_counts() -> Dict[str, int]:
-    counts = {}
-    for d in directionNumbers.values():
-        c = 0
-        for lane in range(3):
-            c += sum(1 for v in vehicles[d][lane] if v.crossed == 0)
-        counts[d] = c
-    return counts
-
-
-def reset_stops_for_phase(phase_index: int):
-    phase_direction = directionNumbers[phase_index]
-    for lane_number in range(3):
-        stops[phase_direction][lane_number] = defaultStop[phase_direction]
-        for v in vehicles[phase_direction][lane_number]:
-            v.stop = defaultStop[phase_direction]
-
-
-def sync_signal_red_times():
-    active_signal = signals[currentGreen]
-    cycle_time = active_signal.green + active_signal.yellow
-    for i in range(noOfSignals):
-        signals[i].red = 0 if i == currentGreen else cycle_time
-
-
-# ---------------------------------------------------------
-# Decision Making Engine (Pillars 1, 2, 3)
-# ---------------------------------------------------------
-def get_control_decision() -> Tuple[int, int]:
-    global lastDecisionDetails, lastDecisionReport, lastPlannedGreenTime
-
-    queues = get_approach_queue_snapshots()
-    state, telemetry = build_seepage_rl_state(
-        queues=queues,
-        red_elapsed=redElapsed,
-        current_phase=phaseToGroup[currentGreen],
-        is_yellow=currentYellow,
-        params=seepageParams,
-    )
-
-    t_clear_ns = telemetry["t_clear_ns"]
-    t_clear_ew = telemetry["t_clear_ew"]
-    wait_ns = telemetry["wait_ns"]
-    wait_ew = telemetry["wait_ew"]
-
-    if sum(get_direction_queue_counts().values()) == 0:
-        lastPlannedGreenTime = MIN_GREEN_DURATION
-        lastDecisionDetails = f"Idle: No Queues | Min Green {MIN_GREEN_DURATION}s"
-        return currentGreen, MIN_GREEN_DURATION
-
-    # Hierarchical Starvation Action Mask M(s,a)
-    mask = compute_starvation_mask(
-        wait_ns=wait_ns,
-        wait_ew=wait_ew,
-        t_clear_ns=t_clear_ns,
-        t_clear_ew=t_clear_ew,
-        w_max=STARVATION_WAIT_THRESHOLD,
-        enable_mask=starvationMaskActive,
-    )
-
-    if controllerModeRL:
-        chosen_action, effective_q_vectors = rlAgent.select_action(state, mask, training=False)
-        phase_str, group_int, green_time = ACTION_SPACE[chosen_action]
-
-        candidate_phases = groupToPhases[group_int]
-        q_counts = get_direction_queue_counts()
-        target_phase = candidate_phases[0]
-        if q_counts[directionNumbers[candidate_phases[1]]] > q_counts[directionNumbers[candidate_phases[0]]]:
-            target_phase = candidate_phases[1]
-
-        lastDecisionReport = introspector.explain_decision(
-            state=state,
-            q_vectors_active=effective_q_vectors,
-            q_bank_state=rlAgent.get_state_q_bank(state),
-            mask=mask,
-            active_profile=activeProfileName,
-            t_clear_ns=t_clear_ns,
-            t_clear_ew=t_clear_ew,
-            wait_ns=wait_ns,
-            wait_ew=wait_ew,
-            w_max=STARVATION_WAIT_THRESHOLD,
+    def __init__(
+        self,
+        scenario_id: str = "S2_BALANCED",
+        seed: int = 1,
+        sim_duration_sec: float = 1800.0,
+        active_profile: str = TRAFFIC_PROFILE,
+        use_rl: bool = USE_RL,
+        enable_mask: bool = ENABLE_STARVATION_MASK,
+        model_path: str = MODEL_PATH,
+    ) -> None:
+        self.params = SeepageParams()
+        self.scenario_id = scenario_id
+        self.seed = seed
+        self.sim_duration_sec = sim_duration_sec
+        self.env = HeadlessTrafficEnv(
+            sim_duration_sec=sim_duration_sec,
+            warmup_sec=0.0,
+            seed=seed,
+            scenario_id=scenario_id,
+            params=self.params,
         )
-        lastDecisionDetails = lastDecisionReport.narrative_summary
-        lastPlannedGreenTime = green_time
-        return target_phase, green_time
+        self.agent = DecomposedVectorQLearner(active_profile=active_profile)
+        if os.path.exists(model_path):
+            try:
+                self.agent.load(model_path)
+            except ValueError:
+                pass
+        self.introspector = CounterfactualIntrospector(params=self.params)
 
-    else:
-        # Fixed Timer Baseline: Alternate NS and EW with 10s green
-        next_group = 1 if phaseToGroup[currentGreen] == 0 else 0
-        candidate_phases = groupToPhases[next_group]
-        target_phase = candidate_phases[0]
-        green_time = DEFAULT_GREEN_DURATION
-        lastPlannedGreenTime = green_time
-        lastDecisionDetails = f"Fixed Baseline: {directionNumbers[target_phase].upper()} Green {green_time}s"
-        lastDecisionReport = None
-        return target_phase, green_time
+        self.controller_mode_rl = use_rl
+        self.starvation_mask_active = enable_mask
+        self.active_profile = active_profile
+        self.agent.set_active_profile(active_profile)
 
+        self.last_action: int = 1
+        self.last_mask: np.ndarray = np.zeros(NUM_ACTIONS, dtype=np.float64)
+        self.last_mask_forced: bool = False
+        self.last_q_values: np.ndarray = np.zeros(NUM_ACTIONS, dtype=np.float64)
+        self.last_report: Optional[CounterfactualReport] = None
+        self.last_decision_source: str = "init"
+        self.last_telemetry: Dict[str, Any] = {}
+        self.throughput_history: List[float] = [0.0] * 40
+        self.wait_history: List[float] = [0.0] * 40
+        self.decision_log: List[Dict[str, Any]] = []
 
-# ---------------------------------------------------------
-# Signal Cycle Threads
-# ---------------------------------------------------------
-def set_next_signal_timing():
-    global nextGreen
-    nextGreen, green_time = get_control_decision()
-    signals[nextGreen].green = green_time
-    signals[nextGreen].yellow = YELLOW_DURATION
-    sync_signal_red_times()
+    def reset_scenario(self, scenario_id: Optional[str] = None, seed: Optional[int] = None) -> None:
+        if scenario_id is not None:
+            self.scenario_id = scenario_id
+        if seed is not None:
+            self.seed = seed
+        self.env = HeadlessTrafficEnv(
+            sim_duration_sec=self.sim_duration_sec,
+            warmup_sec=0.0,
+            seed=self.seed,
+            scenario_id=self.scenario_id,
+            params=self.params,
+        )
+        self.last_mask_forced = False
+        self.last_report = None
+        self.last_decision_source = "init"
+        self.throughput_history = [0.0] * 40
+        self.wait_history = [0.0] * 40
+        self.decision_log = []
 
+    def set_profile(self, profile_name: str) -> None:
+        self.active_profile = profile_name
+        self.agent.set_active_profile(profile_name)
 
-def repeat():
-    global currentGreen, currentYellow, nextGreen, phaseChangeInProgress
+    def _choose_action(self) -> int:
+        state, telemetry = self.env.get_state_and_telemetry()
+        self.last_telemetry = telemetry
 
-    set_next_signal_timing()
-    while signals[currentGreen].green > 0:
-        while simulationPaused:
-            time.sleep(0.08)
-        updateValues()
-        time.sleep(1.0 / max(playbackSpeed, 0.1))
+        q_counts_by_app = {
+            app: sum(telemetry["approach_counts"][app].values())
+            for app in APPROACH_ORDER
+        }
+        total_q = sum(q_counts_by_app.values())
 
-    if nextGreen == currentGreen:
-        signals[currentGreen].green = lastPlannedGreenTime
-        signals[currentGreen].yellow = YELLOW_DURATION
-        signals[currentGreen].red = 0
-        repeat()
-        return
+        mask = compute_starvation_mask(
+            wait_by_approach=telemetry["wait_by_approach"],
+            t_clear_by_approach=telemetry["t_clear_by_approach"],
+            q_count_by_approach=q_counts_by_app,
+            w_max=STARVATION_WAIT_THRESHOLD,
+            enable_mask=self.starvation_mask_active,
+            current_phase=state[4],
+        )
+        self.last_mask = mask
+        self.last_mask_forced = is_starvation_mask_active(mask, q_counts_by_app)
+        mask_forced = self.last_mask_forced
 
-    currentYellow = 1
-    phaseChangeInProgress = True
-    reset_stops_for_phase(currentGreen)
+        if not self.controller_mode_rl:
+            next_phase = (int(state[4]) + 1) % 4
+            action = next_phase * 3 + 1
+            self.last_decision_source = "fixed_timer"
+            self.last_report = None
+            self.last_q_values = np.zeros(NUM_ACTIONS, dtype=np.float64)
+            return action
 
-    while signals[currentGreen].yellow > 0:
-        while simulationPaused:
-            time.sleep(0.08)
-        updateValues()
-        time.sleep(1.0 / max(playbackSpeed, 0.1))
+        q_cgpi, eff_q = self.agent.compute_cgpi_q_values(state, telemetry=telemetry)
+        self.last_q_values = q_cgpi
 
-    currentYellow = 0
-    phaseChangeInProgress = False
-
-    signals[currentGreen].green = DEFAULT_GREEN_DURATION
-    signals[currentGreen].yellow = YELLOW_DURATION
-    signals[currentGreen].red = 150
-
-    currentGreen = nextGreen
-    sync_signal_red_times()
-    repeat()
-
-
-def updateValues():
-    for i in range(noOfSignals):
-        if i == currentGreen:
-            if currentYellow == 0:
-                signals[i].green -= 1
-                signals[i].totalGreenTime += 1
-            else:
-                signals[i].yellow -= 1
+        is_seen = self.agent.has_visited_state(state, telemetry=telemetry)
+        if total_q == 0:
+            src = "idle"
+        elif mask_forced:
+            src = "starvation_mask"
+        elif is_seen:
+            src = "learned_cgpi"
         else:
-            if signals[i].red > 0:
-                signals[i].red -= 1
+            src = "unseen_fallback"
 
-    active_group = phaseToGroup[currentGreen]
-    if active_group == 0:
-        redElapsed["EW"] += 1.0
-        redElapsed["NS"] = 0.0
-    else:
-        redElapsed["NS"] += 1.0
-        redElapsed["EW"] = 0.0
+        action, _ = self.agent.select_action(state, mask, training=False, telemetry=telemetry)
+        self.last_decision_source = src
 
-    for d in directionNumbers.values():
-        for lane in range(3):
-            for v in vehicles[d][lane]:
-                if v.crossed == 0:
-                    v.waitTime += 1.0
+        self.last_report = self.introspector.explain_decision(
+            state=state,
+            q_vectors_active=eff_q,
+            q_bank_state=self.agent.get_state_q_bank(state, telemetry=telemetry),
+            mask=mask,
+            active_profile=self.active_profile,
+            active_weights=self.agent.active_weights,
+            t_clear_by_approach=telemetry["t_clear_by_approach"],
+            wait_by_approach=telemetry["wait_by_approach"],
+            w_max=STARVATION_WAIT_THRESHOLD,
+            chosen_action_override=action,
+            decision_source=src,
+            full_q_bank=self.agent.q_bank,
+            leg_states_by_approach=telemetry.get("leg_states"),
+            approach_counts_by_approach=telemetry["approach_counts"],
+            red_elapsed_by_approach=self.env.red_elapsed,
+        )
+        self.decision_log.append({
+            "t": int(self.env.current_time),
+            "state": list(state),
+            "action": action,
+            "source": src,
+            "mask_forced": self.last_report.mask_forced_decision,
+            "margin": self.last_report.scalar_margin,
+            "contributions": self.last_report.component_contributions,
+            "profile_flips": self.last_report.profile_flips,
+            "opposing_trucks_to_flip": self.last_report.opposing_trucks_to_flip,
+            "narrative": self.last_report.narrative_summary,
+        })
+        return action
 
-    # Record throughput and delay metrics history
-    total_passed = sum(vehicles[d]["crossed"] for d in directionNumbers.values())
-    tp = float(total_passed) / max(float(timeElapsed), 1.0)
-    throughputHistory.append(tp)
-    if len(throughputHistory) > 30:
-        throughputHistory.pop(0)
+    def export_decision_log_jsonl(self, filepath: str) -> None:
+        """Writes per-decision structured JSON lines for auditability (ADV-07)."""
+        import json as _json
+        os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
+        with open(filepath, "w", encoding="utf-8") as f:
+            for rec in self.decision_log:
+                f.write(_json.dumps(rec) + "\n")
+
+    def step_one_second(self) -> None:
+        if self.env.needs_decision():
+            act = self._choose_action()
+            self.last_action = act
+            mask_active = bool(getattr(self, "last_mask_forced", False))
+            if self.controller_mode_rl:
+                self.env.begin_macro_action(act, mask_active=mask_active)
+            else:
+                self.env.begin_macro_action(
+                    act, mask_active=False, allow_gap_out=False, green_override=10
+                )
+
+        self.env.tick_one_second(active_profile=self.active_profile)
+        _, tel = self.env.get_state_and_telemetry()
+        self.last_telemetry = tel
+
+        total_passed = sum(self.env.class_discharged_counts.values())
+        tp = float(total_passed) / max(1.0, self.env.current_time)
+        self.throughput_history.append(tp)
+        if len(self.throughput_history) > 40:
+            self.throughput_history.pop(0)
+
+        max_w = max(tel["wait_by_approach"].values())
+        self.wait_history.append(max_w)
+        if len(self.wait_history) > 40:
+            self.wait_history.pop(0)
+
+    def run_headless(self, max_seconds: Optional[int] = None) -> Any:
+        limit = int(max_seconds if max_seconds is not None else self.sim_duration_sec)
+        for _ in range(limit):
+            if self.env.current_time >= self.sim_duration_sec:
+                break
+            self.step_one_second()
+        return self.env.get_episode_metrics()
 
 
-def initialize():
-    signals.append(TrafficSignal(0, YELLOW_DURATION, DEFAULT_GREEN_DURATION))
-    signals.append(TrafficSignal(150, YELLOW_DURATION, DEFAULT_GREEN_DURATION))
-    signals.append(TrafficSignal(150, YELLOW_DURATION, DEFAULT_GREEN_DURATION))
-    signals.append(TrafficSignal(150, YELLOW_DURATION, DEFAULT_GREEN_DURATION))
-    sync_signal_red_times()
-    repeat()
-
-
-def generateVehicles():
-    while True:
-        while simulationPaused:
-            time.sleep(0.08)
-
-        v_type = random.randint(0, 4)
-        lane = 0 if v_type == 4 else random.randint(0, 1) + 1
-        will_turn = 1 if (lane == 2 and random.randint(0, 4) <= 2) else 0
-
-        temp = random.randint(0, 999)
-        d_num = 0 if temp < 400 else (1 if temp < 800 else (2 if temp < 900 else 3))
-        Vehicle(lane, vehicleTypes[v_type], d_num, directionNumbers[d_num], will_turn)
-        time.sleep(0.75 / max(playbackSpeed, 0.1))
-
-
-def simulationTimer():
-    global timeElapsed
-    while True:
-        while simulationPaused:
-            time.sleep(0.08)
-        timeElapsed += 1
-        time.sleep(1.0 / max(playbackSpeed, 0.1))
-
-
-def inject_heavy_vehicle_surge():
-    print("[EVENT] Injected Heavy Vehicle Surge on East-West Corridor (5 Trucks/Buses)")
-    for _ in range(5):
-        v_cls = random.choice(["truck", "bus"])
-        d_num = random.choice([0, 2])
-        Vehicle(1, v_cls, d_num, directionNumbers[d_num], will_turn=0)
-
-
-def inject_two_wheeler_surge():
-    print("[EVENT] Injected Two-Wheeler Surge on North-South Corridor (12 Motorcycles)")
-    for _ in range(12):
-        d_num = random.choice([1, 3])
-        Vehicle(0, "bike", d_num, directionNumbers[d_num], will_turn=0)
-
-
-# ---------------------------------------------------------
-# Interactive Clickable Button Component
-# ---------------------------------------------------------
+# ---------------------------------------------------------------------
+# Pygame UI Button Component
+# ---------------------------------------------------------------------
 class UIButton:
-    def __init__(self, rect: Tuple[int, int, int, int], label: str, hotkey: str, color, text_color=(255, 255, 255)):
+    def __init__(self, rect: Tuple[int, int, int, int], label: str, hotkey: str, color: Tuple[int, int, int]):
+        import pygame
         self.rect = pygame.Rect(rect)
         self.label = label
         self.hotkey = hotkey
         self.base_color = color
-        self.text_color = text_color
         self.is_hovered = False
         self.is_active = False
 
@@ -589,8 +275,8 @@ class UIButton:
         self.is_hovered = self.rect.collidepoint(mouse_pos)
         return self.is_hovered
 
-    def draw(self, surface: pygame.Surface, font, font_small):
-        # Color styling
+    def draw(self, surface: Any, font: Any, font_small: Any) -> None:
+        import pygame
         if self.is_active:
             bg_col = self.base_color
             border_col = (255, 255, 255)
@@ -607,8 +293,7 @@ class UIButton:
         pygame.draw.rect(surface, bg_col, self.rect, border_radius=6)
         pygame.draw.rect(surface, border_col, self.rect, border_w, border_radius=6)
 
-        # Label and Hotkey badge
-        txt_surf = font.render(self.label, True, self.text_color)
+        txt_surf = font.render(self.label, True, (255, 255, 255))
         t_rect = txt_surf.get_rect(center=(self.rect.centerx, self.rect.centery - (4 if self.hotkey else 0)))
         surface.blit(txt_surf, t_rect)
 
@@ -618,34 +303,744 @@ class UIButton:
             surface.blit(hk_surf, hk_rect)
 
 
-# ---------------------------------------------------------
-# Main Application with Modern UI/UX Cockpit (1480 x 800)
-# ---------------------------------------------------------
-class SimulationApp:
-    def __init__(self):
-        self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
-        pygame.display.set_caption("SeepageRL Research Console — Multi-Objective Traffic Control & XAI")
+# ---------------------------------------------------------------------
+# Pygame Interactive Application (Single-Threaded, Zero-Leak Renderer)
+# ---------------------------------------------------------------------
+def _load_font(pygame_mod: Any, preferred: str, size: int, bold: bool = False) -> Any:
+    try:
+        return pygame_mod.font.SysFont(preferred, size, bold=bold)
+    except Exception:
+        return pygame_mod.font.Font(None, size + 2)
 
-        # Off-screen native canvas for crisp uniform scaling
+
+# Approach geometry on the 1400x800 native canvas (left-hand traffic matching mod_int.png)
+APPROACH_GEOMETRY: Dict[str, Dict[str, Any]] = {
+    "North": {
+        "dir": "down",
+        "axis": "y",
+        "sign": 1.0,
+        "stop_pos": 265.0,
+        "s_enter": 70.0,
+        "box_edge": 335.0,
+        "entry_s": -330.0,
+        "exit_s": 1050.0,
+        "lane_centers": (773.0, 746.0, 712.0),
+        "box_s": (57.0, 41.0, 25.0),
+        "box_lat": (765.0, 744.0, 723.0, 702.0),
+        "left":  {"out_dir": "right", "exit_edge": 790.0, "out_lanes": (350.0, 376.0, 410.0)},
+        "right": {"out_dir": "left",  "exit_edge": 590.0, "out_lanes": (514.0, 488.0, 454.0)},
+    },
+    "East": {
+        "dir": "left",
+        "axis": "x",
+        "sign": -1.0,
+        "stop_pos": 860.0,
+        "s_enter": 70.0,
+        "box_edge": 790.0,
+        "entry_s": -610.0,
+        "exit_s": 1060.0,
+        "lane_centers": (514.0, 488.0, 454.0),
+        "box_s": (52.0, 36.0, 20.0),
+        "box_lat": (505.0, 484.0, 463.0, 442.0),
+        "left":  {"out_dir": "down", "exit_edge": 533.0, "out_lanes": (773.0, 746.0, 712.0)},
+        "right": {"out_dir": "up",   "exit_edge": 335.0, "out_lanes": (607.0, 634.0, 668.0)},
+    },
+    "South": {
+        "dir": "up",
+        "axis": "y",
+        "sign": -1.0,
+        "stop_pos": 595.0,
+        "s_enter": 62.0,
+        "box_edge": 533.0,
+        "entry_s": -320.0,
+        "exit_s": 1050.0,
+        "lane_centers": (607.0, 634.0, 668.0),
+        "box_s": (52.0, 36.0, 20.0),
+        "box_lat": (605.0, 626.0, 647.0, 668.0),
+        "left":  {"out_dir": "left",  "exit_edge": 590.0, "out_lanes": (514.0, 488.0, 454.0)},
+        "right": {"out_dir": "right", "exit_edge": 790.0, "out_lanes": (350.0, 376.0, 410.0)},
+    },
+    "West": {
+        "dir": "right",
+        "axis": "x",
+        "sign": 1.0,
+        "stop_pos": 520.0,
+        "s_enter": 70.0,
+        "box_edge": 590.0,
+        "entry_s": -590.0,
+        "exit_s": 1060.0,
+        "lane_centers": (350.0, 376.0, 410.0),
+        "box_s": (62.0, 46.0, 30.0),
+        "box_lat": (350.0, 371.0, 392.0, 413.0),
+        "left":  {"out_dir": "up",   "exit_edge": 335.0, "out_lanes": (607.0, 634.0, 668.0)},
+        "right": {"out_dir": "down", "exit_edge": 533.0, "out_lanes": (773.0, 746.0, 712.0)},
+    },
+}
+
+DIR_UNIT_VEC: Dict[str, Tuple[float, float]] = {
+    "right": (1.0, 0.0),
+    "left": (-1.0, 0.0),
+    "down": (0.0, 1.0),
+    "up": (0.0, -1.0),
+}
+
+VEHICLE_KINEMATICS: Dict[str, Tuple[float, float, float]] = {
+    # (max_speed px/s, accel px/s^2, decel px/s^2)
+    "bike": (290.0, 340.0, 420.0),
+    "rickshaw": (245.0, 250.0, 340.0),
+    "car": (265.0, 240.0, 340.0),
+    "bus": (205.0, 150.0, 240.0),
+    "truck": (195.0, 140.0, 230.0),
+}
+
+
+@dataclass
+class VisualVehicle:
+    """Continuous-position visual proxy for a discrete SimCore vehicle."""
+
+    obj_id: int
+    approach: str
+    dir_name: str
+    v_class: str
+    turn: str
+    lane: int
+    length: float
+    width: float
+    s: float
+    lat: float
+    speed: float = 0.0
+    accel: float = 0.0
+    state: str = "queued"  # "queued" | "departing"
+    is_seeping: bool = False
+    seep_slot_idx: Optional[int] = None
+    seep_target_s: float = 0.0
+    seep_target_lat: float = 0.0
+
+
+def _eval_quadratic_bezier_arc(
+    p0: Tuple[float, float],
+    p1: Tuple[float, float],
+    p2: Tuple[float, float],
+    dist_along: float,
+    out_vec: Tuple[float, float],
+) -> Tuple[float, float, float, float]:
+    """Evaluates center (cx, cy) and tangent (dx, dy) along a C1 quadratic Bezier curve."""
+    steps = 16
+    pts = []
+    cum = [0.0]
+    for i in range(steps + 1):
+        t = i / float(steps)
+        u = 1.0 - t
+        bx = u * u * p0[0] + 2.0 * u * t * p1[0] + t * t * p2[0]
+        by = u * u * p0[1] + 2.0 * u * t * p1[1] + t * t * p2[1]
+        pts.append((bx, by))
+        if i > 0:
+            seg = math.hypot(bx - pts[i - 1][0], by - pts[i - 1][1])
+            cum.append(cum[-1] + seg)
+
+    total_len = cum[-1]
+    if dist_along >= total_len:
+        rem = dist_along - total_len
+        return p2[0] + out_vec[0] * rem, p2[1] + out_vec[1] * rem, out_vec[0], out_vec[1]
+
+    for i in range(1, len(cum)):
+        if dist_along <= cum[i]:
+            seg_len = max(1e-6, cum[i] - cum[i - 1])
+            frac = (dist_along - cum[i - 1]) / seg_len
+            x0, y0 = pts[i - 1]
+            x1, y1 = pts[i]
+            cx = x0 + (x1 - x0) * frac
+            cy = y0 + (y1 - y0) * frac
+            dx = (x1 - x0) / seg_len
+            dy = (y1 - y0) / seg_len
+            return cx, cy, dx, dy
+
+    return p2[0], p2[1], out_vec[0], out_vec[1]
+
+
+class VisualTrafficTracker:
+    """
+    Maintains smooth 60 FPS continuous kinematics (arrivals, queue creep, 2W seepage,
+    and single-approach LHD turning discharge) synchronized to `HeadlessTrafficEnv`.
+    """
+
+    def __init__(self, sprite_cache: Dict[Tuple[str, str], Any]) -> None:
+        self.sprite_cache = sprite_cache
+        self.vehicles_by_app: Dict[str, List[VisualVehicle]] = {app: [] for app in APPROACH_GEOMETRY}
+        self.green_release_times: Dict[int, float] = {}
+        self._initialized = False
+        self._last_env_id: Optional[int] = None
+        self._last_sim_time: float = -1.0
+        self._last_discharged: Dict[str, int] = {}
+        self._transient_id_seq = -1
+
+    def _compute_green_release_schedule(self, env: Any, tick_progress: float) -> Dict[int, float]:
+        """
+        Exact replica of `HeadlessTrafficEnv._discharge_one_second` over `_live_green_rem`
+        to compute smooth continuous `time_to_go` (in sim-seconds) for every vehicle
+        guaranteed to clear during the current green phase. Eliminates stop-and-go
+        stuttering at the stop line between 1-second simulation ticks.
+        """
+        if env.is_yellow == 1 or getattr(env, "is_all_red", 0) == 1 or env._live_green_rem <= 0:
+            return {}
+
+        app = APPROACH_ORDER[env.current_phase]
+        queue = list(env.queues[app])
+        if not queue:
+            return {}
+
+        params = env.params
+        g_rem = int(env._live_green_rem)
+        if getattr(env, "_live_green_initialized", False) and app in env._phase_discharge_state:
+            st = dict(env._phase_discharge_state[app])
+        else:
+            counts = {k: 0 for k in params.pcu_weights}
+            for qv in queue:
+                if qv.vehicle_class in counts:
+                    counts[qv.vehicle_class] += 1
+            _, bd = compute_seepage_clear_time(counts, float(env.red_elapsed.get(app, 0.0)), params)
+            st = {
+                "seep_bikes_rem": float(int(round(bd["seeped_bikes"]))),
+                "seep_ricks_rem": float(int(round(bd["seeped_ricks"]))),
+                "burst_credit": 0.0,
+                "lag_remaining": float(bd["t_lag"]),
+                "platoon_pcu_credit": 0.0,
+            }
+
+        release_map: Dict[int, float] = {}
+        sim_q = list(queue)
+
+        for tick_idx in range(g_rem):
+            if not sim_q:
+                break
+            rem_sec = 1.0
+            t_cursor = float(tick_idx)
+
+            # Stage 1: Front-seeped two-wheeler burst discharge
+            seep_pool = int(st["seep_bikes_rem"] + st["seep_ricks_rem"])
+            if seep_pool > 0 and sim_q:
+                st["burst_credit"] += params.s_burst * rem_sec
+                possible_burst = min(seep_pool, int(math.floor(st["burst_credit"] + 1e-9)))
+                if possible_burst > 0:
+                    new_q = []
+                    burst_done = 0
+                    for qv in sim_q:
+                        if burst_done < possible_burst:
+                            if qv.vehicle_class == "bike" and st["seep_bikes_rem"] > 0:
+                                st["seep_bikes_rem"] -= 1.0
+                                burst_done += 1
+                                t_fin = t_cursor + (burst_done / params.s_burst)
+                                t_start = max(0.0, t_fin - (1.0 / params.s_burst))
+                                release_map[id(qv)] = t_start - tick_progress
+                                continue
+                            if qv.vehicle_class == "rickshaw" and st["seep_ricks_rem"] > 0:
+                                st["seep_ricks_rem"] -= 1.0
+                                burst_done += 1
+                                t_fin = t_cursor + (burst_done / params.s_burst)
+                                t_start = max(0.0, t_fin - (1.0 / params.s_burst))
+                                release_map[id(qv)] = t_start - tick_progress
+                                continue
+                        new_q.append(qv)
+                    sim_q = new_q
+                    used_burst = burst_done / params.s_burst
+                    st["burst_credit"] = max(0.0, st["burst_credit"] - burst_done)
+                    rem_sec = max(0.0, rem_sec - used_burst)
+                    t_cursor += used_burst
+            else:
+                st["burst_credit"] = 0.0
+
+            # Stage 2: Heavy-vehicle startup inertia lag
+            if rem_sec > 0.0 and st["lag_remaining"] > 0.0:
+                lag_used = min(rem_sec, st["lag_remaining"])
+                st["lag_remaining"] -= lag_used
+                rem_sec -= lag_used
+                t_cursor += lag_used
+
+            # Stage 3: Strict-FIFO main platoon saturation flow
+            if rem_sec > 0.0 and sim_q:
+                credit_start = st["platoon_pcu_credit"]
+                st["platoon_pcu_credit"] += rem_sec * params.s_sat
+                pcu_consumed = 0.0
+                while sim_q:
+                    head = sim_q[0]
+                    pcu = params.pcu_weights.get(head.vehicle_class, 1.0)
+                    if st["platoon_pcu_credit"] + 1e-9 >= pcu:
+                        st["platoon_pcu_credit"] -= pcu
+                        popped = sim_q.pop(0)
+                        t_need = max(0.0, (pcu_consumed + pcu - credit_start) / params.s_sat)
+                        t_fin = t_cursor + t_need
+                        t_start = max(0.0, t_fin - (pcu / params.s_sat))
+                        release_map[id(popped)] = t_start - tick_progress
+                        pcu_consumed += pcu
+                    else:
+                        break
+
+        return release_map
+
+    def _sprite_dims(self, dir_name: str, v_class: str) -> Tuple[float, float]:
+        sp = self.sprite_cache.get((dir_name, v_class))
+        if sp is None:
+            return (40.0, 20.0) if dir_name in ("right", "left") else (20.0, 40.0)
+        r = sp.get_rect()
+        if dir_name in ("right", "left"):
+            return float(r.width), float(r.height)
+        return float(r.height), float(r.width)
+
+    def _pick_lane(self, app: str, v_class: str, turn: str = "straight") -> int:
+        if v_class == "bike":
+            return 0
+        # LHD lane discipline: right turns prefer inner lane 2; left/straight balance across 1 & 2
+        tails = {1: 0.0, 2: 0.0}
+        for vv in self.vehicles_by_app[app]:
+            if vv.lane in tails and vv.state == "queued":
+                tails[vv.lane] = min(tails[vv.lane], vv.s - vv.length)
+        if turn == "right" and tails[2] >= tails[1] - 35.0:
+            return 2
+        if turn == "left" and tails[1] >= tails[2] - 35.0:
+            return 1
+        return 1 if tails[1] >= tails[2] else 2
+
+    def _lane_tail_s(self, app: str, lane: int) -> float:
+        tail = 0.0
+        for vv in self.vehicles_by_app[app]:
+            if vv.lane == lane and not vv.is_seeping:
+                tail = min(tail, vv.s - vv.length)
+        return tail
+
+    def _assign_seep_slots(self, app: str, env: Any, tel: Dict[str, Any]) -> None:
+        geom = APPROACH_GEOMETRY[app]
+        active_app = APPROACH_ORDER[env.current_phase]
+        is_red_or_yellow = (app != active_app) or (env.is_yellow == 1) or (getattr(env, "is_all_red", 0) == 1)
+
+        queued_2w = [
+            vv for vv in self.vehicles_by_app[app]
+            if vv.state == "queued" and vv.v_class in ("bike", "rickshaw")
+        ]
+        if not is_red_or_yellow:
+            for vv in queued_2w:
+                if vv.is_seeping:
+                    continue
+                vv.seep_slot_idx = None
+            return
+
+        bd = tel.get("approach_breakdowns", {}).get(app, {})
+        alpha_seep = bd.get("alpha_seep", 0.0)
+        n_bikes = sum(1 for vv in queued_2w if vv.v_class == "bike")
+        n_ricks = sum(1 for vv in queued_2w if vv.v_class == "rickshaw")
+        bike_target = min(12, int(round(alpha_seep * n_bikes)))
+        rick_target = min(max(0, 12 - bike_target), int(round(0.5 * alpha_seep * n_ricks)))
+
+        used_slots = {
+            vv.seep_slot_idx
+            for vv in queued_2w
+            if vv.is_seeping and vv.seep_slot_idx is not None
+        }
+        already_bikes = sum(1 for vv in queued_2w if vv.is_seeping and vv.v_class == "bike")
+        already_ricks = sum(1 for vv in queued_2w if vv.is_seeping and vv.v_class == "rickshaw")
+
+        for vv in queued_2w:
+            if vv.is_seeping:
+                continue
+            if vv.v_class == "bike" and already_bikes >= bike_target:
+                continue
+            if vv.v_class == "rickshaw" and already_ricks >= rick_target:
+                continue
+            free_slot = next((idx for idx in range(12) if idx not in used_slots), None)
+            if free_slot is None:
+                break
+            col_i = free_slot % 4
+            row_i = free_slot // 4
+            vv.is_seeping = True
+            vv.seep_slot_idx = free_slot
+            vv.seep_target_s = geom["box_s"][row_i]
+            vv.seep_target_lat = geom["box_lat"][col_i]
+            used_slots.add(free_slot)
+            if vv.v_class == "bike":
+                already_bikes += 1
+            else:
+                already_ricks += 1
+
+    def sync(self, env: Any, tel: Dict[str, Any], tick_progress: float = 0.0) -> None:
+        env_id = id(env)
+        sim_time = float(env.current_time)
+
+        if (not self._initialized) or (env_id != self._last_env_id) or (sim_time < self._last_sim_time):
+            self.vehicles_by_app = {app: [] for app in APPROACH_GEOMETRY}
+            for app, geom in APPROACH_GEOMETRY.items():
+                dir_name = geom["dir"]
+                lane_rear = [0.0, 0.0, 0.0]
+                for qv in env.queues[app][:40]:
+                    turn = getattr(qv, "turn", "straight")
+                    lane = self._pick_lane(app, qv.vehicle_class, turn)
+                    length, width = self._sprite_dims(dir_name, qv.vehicle_class)
+                    s_pos = lane_rear[lane]
+                    lane_rear[lane] = s_pos - length - 10.0
+                    self.vehicles_by_app[app].append(
+                        VisualVehicle(
+                            obj_id=id(qv),
+                            approach=app,
+                            dir_name=dir_name,
+                            v_class=qv.vehicle_class,
+                            turn=turn,
+                            lane=lane,
+                            length=length,
+                            width=width,
+                            s=s_pos,
+                            lat=geom["lane_centers"][lane],
+                            speed=0.0,
+                            state="queued",
+                        )
+                    )
+                self._assign_seep_slots(app, env, tel)
+            self._initialized = True
+            self._last_env_id = env_id
+            self._last_sim_time = sim_time
+            self._last_discharged = dict(env.class_discharged_counts)
+            self.green_release_times = self._compute_green_release_schedule(env, tick_progress)
+            return
+
+        discharged_deltas = {
+            k: max(0, env.class_discharged_counts.get(k, 0) - self._last_discharged.get(k, 0))
+            for k in env.class_discharged_counts
+        }
+        moved_to_departing: Dict[str, int] = {k: 0 for k in env.class_discharged_counts}
+
+        for app, geom in APPROACH_GEOMETRY.items():
+            dir_name = geom["dir"]
+            live_queue = env.queues[app]
+            live_ids = {id(v) for v in live_queue}
+            tracked_ids = set()
+
+            for vv in self.vehicles_by_app[app]:
+                if vv.state == "queued":
+                    tracked_ids.add(vv.obj_id)
+                    if vv.obj_id not in live_ids:
+                        vv.state = "departing"
+                        vv.is_seeping = False
+                        moved_to_departing[vv.v_class] = moved_to_departing.get(vv.v_class, 0) + 1
+
+            for qv in live_queue[:48]:
+                qid = id(qv)
+                if qid in tracked_ids:
+                    continue
+                turn = getattr(qv, "turn", "straight")
+                lane = self._pick_lane(app, qv.vehicle_class, turn)
+                length, width = self._sprite_dims(dir_name, qv.vehicle_class)
+                tail_s = self._lane_tail_s(app, lane)
+                spawn_s = min(geom["entry_s"], tail_s - length - 18.0)
+                max_spd = VEHICLE_KINEMATICS[qv.vehicle_class][0]
+                self.vehicles_by_app[app].append(
+                    VisualVehicle(
+                        obj_id=qid,
+                        approach=app,
+                        dir_name=dir_name,
+                        v_class=qv.vehicle_class,
+                        turn=turn,
+                        lane=lane,
+                        length=length,
+                        width=width,
+                        s=spawn_s,
+                        lat=geom["lane_centers"][lane],
+                        speed=max_spd * 0.85,
+                        state="queued",
+                    )
+                )
+
+            self._assign_seep_slots(app, env, tel)
+
+        # Free-flow vehicles arriving and exiting within the same 1s tick on Green (active approach only)
+        if sim_time > self._last_sim_time and env.is_yellow == 0 and getattr(env, "is_all_red", 0) == 0:
+            active_app = APPROACH_ORDER[env.current_phase]
+            geom = APPROACH_GEOMETRY[active_app]
+            dir_name = geom["dir"]
+            for cls_name, delta in discharged_deltas.items():
+                extra = delta - moved_to_departing.get(cls_name, 0)
+                for idx in range(max(0, min(extra, 3))):
+                    turn = ("straight", "left", "right")[idx % 3]
+                    lane = 0 if cls_name == "bike" else self._pick_lane(active_app, cls_name, turn)
+                    length, width = self._sprite_dims(dir_name, cls_name)
+                    tail_s = self._lane_tail_s(active_app, lane)
+                    spawn_s = min(-80.0, tail_s - length - 24.0)
+                    max_spd = VEHICLE_KINEMATICS[cls_name][0]
+                    self.vehicles_by_app[active_app].append(
+                        VisualVehicle(
+                            obj_id=self._transient_id_seq,
+                            approach=active_app,
+                            dir_name=dir_name,
+                            v_class=cls_name,
+                            turn=turn,
+                            lane=lane,
+                            length=length,
+                            width=width,
+                            s=spawn_s,
+                            lat=geom["lane_centers"][lane],
+                            speed=max_spd * 0.9,
+                            state="departing",
+                        )
+                    )
+                    self._transient_id_seq -= 1
+
+        self._last_env_id = env_id
+        self._last_sim_time = sim_time
+        self._last_discharged = dict(env.class_discharged_counts)
+        self.green_release_times = self._compute_green_release_schedule(env, tick_progress)
+
+    def _step_vehicle(
+        self,
+        vv: VisualVehicle,
+        s_limit: float,
+        target_lat: float,
+        dt_sim: float,
+        paced_speed: Optional[float] = None,
+    ) -> None:
+        max_spd, accel_rate, decel_rate = VEHICLE_KINEMATICS[vv.v_class]
+        dist = s_limit - vv.s
+
+        if vv.state == "departing" and s_limit >= APPROACH_GEOMETRY[vv.approach]["exit_s"]:
+            target_speed = max_spd
+        elif dist <= 0.3:
+            if dist >= -0.3:
+                vv.s = s_limit
+            vv.speed = 0.0
+            vv.accel = 0.0
+            if not (vv.is_seeping and vv.s < -24.0):
+                vv.lat += (target_lat - vv.lat) * min(1.0, dt_sim * 10.0)
+            return
+        else:
+            v_stop = math.sqrt(max(0.0, 2.0 * decel_rate * dist))
+            target_speed = min(max_spd, v_stop)
+            if paced_speed is not None:
+                target_speed = min(target_speed, max(0.0, paced_speed))
+
+        dv = target_speed - vv.speed
+        if dv >= 0.0:
+            step_dv = min(dv, accel_rate * dt_sim)
+        else:
+            step_dv = max(dv, -decel_rate * dt_sim)
+
+        vv.accel = step_dv / max(dt_sim, 1e-6)
+        vv.speed = max(0.0, vv.speed + step_dv)
+        vv.s = min(s_limit, vv.s + vv.speed * dt_sim)
+
+        # Lateral easing (enter Bike Box near s >= -24; keep entry lat frozen once inside intersection)
+        if vv.state == "departing" and vv.s >= APPROACH_GEOMETRY[vv.approach]["s_enter"]:
+            return
+        if vv.is_seeping and vv.s < -24.0:
+            desired_lat = APPROACH_GEOMETRY[vv.approach]["lane_centers"][0]
+        else:
+            desired_lat = target_lat
+        vv.lat += (desired_lat - vv.lat) * min(1.0, dt_sim * 8.0)
+
+    def _platoon_target(self, vv: VisualVehicle, geom: Dict[str, Any]) -> Tuple[float, Optional[float]]:
+        """Computes `(base_s_limit, paced_speed)` using continuous green-release prediction."""
+        if vv.state == "departing":
+            return geom["exit_s"] + 200.0, None
+
+        t_go = self.green_release_times.get(vv.obj_id)
+        if t_go is not None:
+            if t_go <= 0.0 or vv.s >= 0.0:
+                return geom["exit_s"] + 200.0, None
+            dist_to_line = -vv.s
+            return geom["exit_s"] + 200.0, dist_to_line / max(t_go, 0.05)
+
+        return (0.0 if not vv.is_seeping else vv.seep_target_s), None
+
+    def update(self, dt_sim: float) -> None:
+        if dt_sim <= 0.0:
+            return
+
+        # Sub-step high speeds (e.g. 4x) to prevent overshoot and keep motion silky smooth
+        sub_steps = max(1, int(math.ceil(dt_sim / (1.0 / 60.0))))
+        sub_dt = dt_sim / sub_steps
+
+        for _ in range(sub_steps):
+            for app, geom in APPROACH_GEOMETRY.items():
+                vlist = self.vehicles_by_app[app]
+                if not vlist:
+                    continue
+
+                # Release Bike Box column lock once a departing bike has cleared the intersection
+                for vv in vlist:
+                    if vv.state == "departing" and vv.seep_slot_idx is not None and vv.s >= 220.0:
+                        vv.seep_slot_idx = None
+
+                # 1. Non-seeping vehicles outside Bike Box column locks, grouped by lane (0, 1, 2)
+                for lane in (0, 1, 2):
+                    chain = sorted(
+                        (
+                            vv for vv in vlist
+                            if vv.lane == lane and not vv.is_seeping and vv.seep_slot_idx is None
+                        ),
+                        key=lambda x: x.s,
+                        reverse=True,
+                    )
+                    for idx, vv in enumerate(chain):
+                        base_limit, paced_spd = self._platoon_target(vv, geom)
+                        if idx > 0:
+                            leader = chain[idx - 1]
+                            gap = 12.0 if (vv.state == "departing" or paced_spd is not None) else 9.0
+                            s_limit = min(base_limit, leader.s - leader.length - gap)
+                        else:
+                            s_limit = base_limit
+                        self._step_vehicle(vv, s_limit, geom["lane_centers"][lane], sub_dt, paced_spd)
+
+                # 2. Seeping or launching Bike Box 2Ws grouped by column so parallel bikes never collide
+                for col_i in range(4):
+                    box_chain = sorted(
+                        (
+                            vv for vv in vlist
+                            if (vv.seep_slot_idx is not None) and (vv.seep_slot_idx % 4 == col_i)
+                        ),
+                        key=lambda x: x.s,
+                        reverse=True,
+                    )
+                    for idx, vv in enumerate(box_chain):
+                        if vv.state == "departing":
+                            base_limit, paced_spd = geom["exit_s"] + 200.0, None
+                        else:
+                            t_go = self.green_release_times.get(vv.obj_id)
+                            if t_go is not None:
+                                if t_go <= 0.0:
+                                    base_limit, paced_spd = geom["exit_s"] + 200.0, None
+                                else:
+                                    box_front = geom["box_s"][0]
+                                    dist_box = max(0.0, box_front - vv.s)
+                                    base_limit = geom["exit_s"] + 200.0
+                                    paced_spd = dist_box / max(t_go, 0.05)
+                            else:
+                                base_limit, paced_spd = vv.seep_target_s, None
+                        if idx > 0:
+                            leader = box_chain[idx - 1]
+                            gap = 12.0 if base_limit > vv.seep_target_s else 8.0
+                            s_limit = min(base_limit, leader.s - leader.length - gap)
+                        else:
+                            s_limit = base_limit
+                        self._step_vehicle(vv, s_limit, vv.seep_target_lat, sub_dt, paced_spd)
+
+                # Despawn vehicles that have cleared off-screen downstream
+                self.vehicles_by_app[app] = [
+                    vv for vv in vlist
+                    if not (vv.state == "departing" and vv.s - vv.length > geom["exit_s"])
+                ]
+
+    def get_draw_list(self, app: str) -> List[Tuple[VisualVehicle, float, float, float, float]]:
+        """Returns `(vv, center_x, center_y, dir_x, dir_y)` along straight or curved LHD turn paths."""
+        geom = APPROACH_GEOMETRY[app]
+        axis = geom["axis"]
+        sign = geom["sign"]
+        stop_pos = geom["stop_pos"]
+        s_enter = geom["s_enter"]
+        in_dx, in_dy = DIR_UNIT_VEC[geom["dir"]]
+        result: List[Tuple[VisualVehicle, float, float, float, float]] = []
+
+        for vv in self.vehicles_by_app[app]:
+            s_center = vv.s - vv.length * 0.5
+            if vv.turn == "straight" or s_center <= s_enter:
+                if axis == "x":
+                    cx = stop_pos + sign * s_center
+                    cy = vv.lat
+                else:
+                    cx = vv.lat
+                    cy = stop_pos + sign * s_center
+                result.append((vv, cx, cy, in_dx, in_dy))
+                continue
+
+            turn_cfg = geom[vv.turn]
+            out_vec = DIR_UNIT_VEC[turn_cfg["out_dir"]]
+            out_lat = turn_cfg["out_lanes"][vv.lane]
+            box_edge = geom["box_edge"]
+            exit_edge = turn_cfg["exit_edge"]
+
+            if axis == "x":
+                p0 = (box_edge, vv.lat)
+                p2 = (out_lat, exit_edge)
+                p1 = (out_lat, vv.lat)
+            else:
+                p0 = (vv.lat, box_edge)
+                p2 = (exit_edge, out_lat)
+                p1 = (vv.lat, out_lat)
+
+            cx, cy, dx, dy = _eval_quadratic_bezier_arc(p0, p1, p2, s_center - s_enter, out_vec)
+            result.append((vv, cx, cy, dx, dy))
+        return result
+
+
+class SimulationApp:
+    """Single-threaded Pygame cockpit rendering `SimSession` state."""
+
+    CLASS_BADGE_COLORS = {
+        "bike": (0, 220, 240),       # Cyan
+        "rickshaw": (241, 196, 15),  # Yellow
+        "car": (245, 248, 252),      # White
+        "bus": (52, 152, 219),       # Blue
+        "truck": (230, 90, 40),      # Orange-Red
+    }
+
+    def __init__(self, session: Optional[SimSession] = None, headless_display: bool = False) -> None:
+        if headless_display:
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+
+        import pygame
+        self.pygame = pygame
+        pygame.init()
+
+        self.session = session if session is not None else SimSession()
+        self.paused = False
+        self.playback_speed = 1.0
+
+        self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+        pygame.display.set_caption("SeepageRL Research Console — Unified Physics & XAI Cockpit")
         self.sim_surface = pygame.Surface((SIM_NATIVE_W, SIM_NATIVE_H))
 
-        # Assets
-        self.background = pygame.image.load("images/mod_int.png")
-        self.redSignal = pygame.image.load("images/signals/red.png")
-        self.yellowSignal = pygame.image.load("images/signals/yellow.png")
-        self.greenSignal = pygame.image.load("images/signals/green.png")
+        # Cached assets loaded relative to __file__ and pre-converted for fast 60 FPS blits
+        self.background = pygame.image.load(str(IMAGES_DIR / "mod_int.png")).convert()
+        self.red_signal = pygame.image.load(str(IMAGES_DIR / "signals" / "red.png")).convert_alpha()
+        self.yellow_signal = pygame.image.load(str(IMAGES_DIR / "signals" / "yellow.png")).convert_alpha()
+        self.green_signal = pygame.image.load(str(IMAGES_DIR / "signals" / "green.png")).convert_alpha()
 
-        # Clean Typography (Segoe UI + Consolas)
-        self.fontTitle = pygame.font.SysFont("Segoe UI", 16, bold=True)
-        self.fontCardHeader = pygame.font.SysFont("Segoe UI", 13, bold=True)
-        self.fontNormal = pygame.font.SysFont("Segoe UI", 12)
-        self.fontBold = pygame.font.SysFont("Segoe UI", 12, bold=True)
-        self.fontSmall = pygame.font.SysFont("Segoe UI", 11)
-        self.fontMono = pygame.font.SysFont("Consolas", 11)
-        self.fontMonoBold = pygame.font.SysFont("Consolas", 12, bold=True)
-        self.fontSignalTimer = pygame.font.SysFont("Segoe UI", 18, bold=True)
+        self.sprite_cache: Dict[Tuple[str, str], Any] = {}
+        self.shadow_cache: Dict[Tuple[str, str], Any] = {}
+        for d in ("right", "down", "left", "up"):
+            for cls_name in ("bike", "rickshaw", "car", "bus", "truck"):
+                img_path = IMAGES_DIR / d / f"{cls_name}.png"
+                if img_path.exists():
+                    sp = pygame.image.load(str(img_path)).convert_alpha()
+                    self.sprite_cache[(d, cls_name)] = sp
+                    w, h = sp.get_rect().size
+                    sh = pygame.Surface((w + 6, h + 6), pygame.SRCALPHA)
+                    pygame.draw.ellipse(sh, (0, 0, 0, 65), (0, 0, w + 4, h + 4))
+                    self.shadow_cache[(d, cls_name)] = sh
 
-        # Theme Colors (Modern Obsidian Slate)
+        # Pre-baked reusable alpha overlay and signal halos (eliminates per-frame Surface allocations)
+        self.fx_surface = pygame.Surface((SIM_NATIVE_W, SIM_NATIVE_H), pygame.SRCALPHA)
+        self.halo_cache: Dict[str, Any] = {}
+        for name, col in (
+            ("green", (46, 204, 113, 75)),
+            ("yellow", (241, 196, 15, 80)),
+            ("red", (231, 76, 60, 55)),
+        ):
+            halo = pygame.Surface((120, 120), pygame.SRCALPHA)
+            pygame.draw.circle(halo, col, (60, 60), 28)
+            pygame.draw.circle(halo, (col[0], col[1], col[2], col[3] // 2), (60, 60), 44)
+            self.halo_cache[name] = halo
+
+        self.tracker = VisualTrafficTracker(self.sprite_cache)
+        self.rot_sprite_cache: Dict[Tuple[str, int], Any] = {}
+        self.rot_shadow_cache: Dict[Tuple[str, int], Any] = {}
+        self.anim_time: float = 0.0
+        self.disp_app_t: Dict[str, float] = {a: 0.0 for a in APPROACH_ORDER}
+
+        # Cross-platform font fallbacks
+        self.font_title = _load_font(pygame, "Segoe UI", 16, bold=True)
+        self.font_header = _load_font(pygame, "Segoe UI", 13, bold=True)
+        self.font_normal = _load_font(pygame, "Segoe UI", 12)
+        self.font_bold = _load_font(pygame, "Segoe UI", 12, bold=True)
+        self.font_small = _load_font(pygame, "Segoe UI", 11)
+        self.font_mono = _load_font(pygame, "Consolas", 11)
+        self.font_mono_bold = _load_font(pygame, "Consolas", 12, bold=True)
+        self.font_timer = _load_font(pygame, "Segoe UI", 16, bold=True)
+
+        # Obsidian Theme Colors
         self.C_BG = (15, 17, 26)
         self.C_CARD = (22, 25, 38)
         self.C_CARD_BORDER = (42, 47, 71)
@@ -658,534 +1053,480 @@ class SimulationApp:
         self.C_ACCENT_PURPLE = (142, 68, 173)
         self.C_ACCENT_CYAN = (22, 160, 133)
 
+        # Order matches APPROACH_ORDER: 0=North, 1=East, 2=South, 3=West
+        self.signal_coords = [(810, 230), (810, 570), (530, 570), (530, 230)]
+        self.signal_timer_coords = [(810, 200), (810, 540), (530, 540), (530, 200)]
         self.init_buttons()
 
-        # Background simulation threads
-        t_sim = threading.Thread(target=simulationTimer, daemon=True)
-        t_sim.start()
-        t_init = threading.Thread(target=initialize, daemon=True)
-        t_init.start()
-        t_veh = threading.Thread(target=generateVehicles, daemon=True)
-        t_veh.start()
-
-        self.run_loop()
-
-    def init_buttons(self):
-        """Initializes interactive buttons for the bottom control ribbon."""
-        by = VIEW_H + 15
-        bw = 100
+    def init_buttons(self) -> None:
+        by = VIEW_H + 42
+        bw = 94
         bh = 38
-        gap_x = 8
+        gx = 7
+        bx = 524
 
-        # Profile Switcher buttons
-        bx = 520
         self.btn_balanced = UIButton((bx, by, bw, bh), "Balanced", "1", (30, 80, 50))
-        bx += bw + gap_x
+        bx += bw + gx
         self.btn_commuter = UIButton((bx, by, bw, bh), "Commuter", "2", (25, 65, 100))
-        bx += bw + gap_x
+        bx += bw + gx
         self.btn_freight = UIButton((bx, by, bw, bh), "Freight", "3", (110, 55, 15))
-        bx += bw + gap_x
+        bx += bw + gx
         self.btn_emergency = UIButton((bx, by, bw, bh), "Emergency", "4", (110, 25, 25))
+        bx += bw + gx
+        self.btn_scenario = UIButton((bx, by, 92, bh), "Scenario", "N", (50, 60, 90))
 
-        # Bottom row buttons
         by2 = by + bh + 10
-        bx = 520
+        bx = 524
         self.btn_mode = UIButton((bx, by2, bw, bh), "RL / Fixed", "M", (45, 52, 75))
-        bx += bw + gap_x
+        bx += bw + gx
         self.btn_mask = UIButton((bx, by2, bw, bh), "Mask ON/OFF", "S", (45, 52, 75))
-        bx += bw + gap_x
-        self.btn_pause = UIButton((bx, by2, 85, bh), "Pause", "Spc", (55, 60, 85))
-        bx += 85 + gap_x
-        self.btn_speed = UIButton((bx, by2, 65, bh), "Speed", "+/-", (55, 60, 85))
-        bx += 65 + gap_x
-        self.btn_truck_surge = UIButton((bx, by2, 80, bh), "+ Trucks", "B", (90, 45, 15))
-        bx += 80 + gap_x
-        self.btn_bike_surge = UIButton((bx, by2, 80, bh), "+ Bikes", "T", (20, 80, 70))
+        bx += bw + gx
+        self.btn_pause = UIButton((bx, by2, 78, bh), "Pause", "Spc", (55, 60, 85))
+        bx += 78 + gx
+        self.btn_speed = UIButton((bx, by2, 62, bh), "Speed", "+/-", (55, 60, 85))
+        bx += 62 + gx
+        self.btn_truck_surge = UIButton((bx, by2, 72, bh), "+ Trucks", "B", (90, 45, 15))
+        bx += 72 + gx
+        self.btn_bike_surge = UIButton((bx, by2, 72, bh), "+ Bikes", "T", (20, 80, 70))
 
         self.buttons = [
             self.btn_balanced, self.btn_commuter, self.btn_freight, self.btn_emergency,
-            self.btn_mode, self.btn_mask, self.btn_pause, self.btn_speed,
-            self.btn_truck_surge, self.btn_bike_surge
+            self.btn_scenario, self.btn_mode, self.btn_mask, self.btn_pause,
+            self.btn_speed, self.btn_truck_surge, self.btn_bike_surge,
         ]
 
-    def render_bike_box_reservoirs(self):
-        """Draws high-visibility translucent bike-box seepage reservoirs on native canvas."""
-        s = pygame.Surface((SIM_NATIVE_W, SIM_NATIVE_H), pygame.SRCALPHA)
+    def _wait_aurora_color(self, wait_sec: float) -> Tuple[int, int, int, int]:
+        w_amber = STARVATION_WAIT_THRESHOLD / 3.0
+        w_red = (2.0 * STARVATION_WAIT_THRESHOLD) / 3.0
+        if wait_sec >= w_red:
+            pulse = int(140 + 100 * abs(math.sin(self.anim_time * 5.0)))
+            return (231, 76, 60, pulse)
+        if wait_sec >= w_amber:
+            return (243, 156, 18, 190)
+        return (46, 204, 113, 150)
+
+    def render_bike_boxes_and_auroras(self, tel: Dict[str, Any]) -> None:
+        """Draws translucent stop-line 2W reservoirs and wait-time warning auroras (GAP-09)."""
+        pygame = self.pygame
+        s = self.fx_surface
+        s.fill((0, 0, 0, 0))
 
         boxes = [
-            # West (right): x=535..585, y=340..425
-            (535, 340, 50, 85, "2W BOX"),
-            # East (left): x=805..855, y=430..515
-            (805, 430, 50, 85, "2W BOX"),
-            # North (down): x=690..775, y=275..325
-            (690, 275, 85, 50, "2W BOX"),
-            # South (up): x=595..680, y=540..590
-            (595, 540, 85, 50, "2W BOX"),
+            ("West", (535, 340, 50, 85), (588, 340, 5, 85)),
+            ("East", (805, 430, 50, 85), (800, 430, 5, 85)),
+            ("North", (690, 275, 85, 50), (690, 326, 85, 5)),
+            ("South", (595, 540, 85, 50), (595, 535, 85, 5)),
         ]
+        pulse = int(28 + 16 * math.sin(self.anim_time * 3.0))
+        wait_by_app = tel.get("wait_by_approach", {})
 
-        # Draw green translucent bike-box zones
-        pulse = int(25 + 15 * math.sin(time.time() * 3.0))
-        for rx, ry, rw, rh, lbl in boxes:
-            pygame.draw.rect(s, (46, 204, 113, pulse), (rx, ry, rw, rh), border_radius=4)
-            pygame.draw.rect(s, (46, 204, 113, 160), (rx, ry, rw, rh), 2, border_radius=4)
+        for app, box_rect, aurora_rect in boxes:
+            pygame.draw.rect(s, (46, 204, 113, pulse), box_rect, border_radius=4)
+            pygame.draw.rect(s, (46, 204, 113, 170), box_rect, 2, border_radius=4)
+            w_app = wait_by_app.get(app, 0.0)
+            pygame.draw.rect(s, self._wait_aurora_color(w_app), aurora_rect, border_radius=2)
 
         self.sim_surface.blit(s, (0, 0))
 
-    def render_glowing_signal(self, idx: int):
-        """Draws realistic radial bloom halos around active signal lamps."""
-        sc = signalCoods[idx]
-        sig = signals[idx]
+    def _get_rotated_sprite_and_shadow(self, v_cls: str, dir_name: str, dx: float, dy: float) -> Tuple[Any, Any]:
+        angle_deg = round(math.degrees(math.atan2(-dy, dx)) / 2.0) * 2 % 360
+        if angle_deg == 0:
+            return self.sprite_cache[("right", v_cls)], self.shadow_cache[("right", v_cls)]
+        if angle_deg == 90:
+            return self.sprite_cache[("up", v_cls)], self.shadow_cache[("up", v_cls)]
+        if angle_deg == 180:
+            return self.sprite_cache[("left", v_cls)], self.shadow_cache[("left", v_cls)]
+        if angle_deg == 270:
+            return self.sprite_cache[("down", v_cls)], self.shadow_cache[("down", v_cls)]
 
-        # Halo surface
-        halo = pygame.Surface((120, 120), pygame.SRCALPHA)
-        center = (60, 60)
+        key = (v_cls, angle_deg)
+        if key not in self.rot_sprite_cache:
+            base_sp = self.sprite_cache[("right", v_cls)]
+            base_sh = self.shadow_cache[("right", v_cls)]
+            self.rot_sprite_cache[key] = self.pygame.transform.rotozoom(base_sp, angle_deg, 1.0)
+            self.rot_shadow_cache[key] = self.pygame.transform.rotozoom(base_sh, angle_deg, 1.0)
+        return self.rot_sprite_cache[key], self.rot_shadow_cache[key]
 
-        if idx == currentGreen:
-            if currentYellow == 1:
-                col = (241, 196, 15, 75)
-                self.sim_surface.blit(self.yellowSignal, sc)
+    def render_queues_and_seepage(self, tel: Dict[str, Any]) -> None:
+        """Renders smoothly animated straight & LHD-turning vehicles from `VisualTrafficTracker`."""
+        del tel
+        release_map = self.tracker.green_release_times
+        for app in APPROACH_ORDER:
+            for vv, cx, cy, dx, dy in self.tracker.get_draw_list(app):
+                if (vv.dir_name, vv.v_class) not in self.sprite_cache:
+                    continue
+                has_green_go = (vv.obj_id in release_map) and (release_map[vv.obj_id] <= 0.25 or vv.speed >= 12.0)
+                is_braking = ((vv.speed < 12.0 and vv.s <= 65.0) and not has_green_go) or (vv.accel < -30.0)
+                self._draw_vehicle_sprite(vv, cx, cy, dx, dy, braking=is_braking)
+
+    def _draw_vehicle_sprite(
+        self,
+        vv: VisualVehicle,
+        cx: float,
+        cy: float,
+        dx: float,
+        dy: float,
+        braking: bool,
+    ) -> None:
+        pygame = self.pygame
+        sprite, shadow = self._get_rotated_sprite_and_shadow(vv.v_class, vv.dir_name, dx, dy)
+
+        if shadow is not None:
+            sh_rect = shadow.get_rect(center=(int(round(cx + 2)), int(round(cy + 2))))
+            self.sim_surface.blit(shadow, sh_rect.topleft)
+        sp_rect = sprite.get_rect(center=(int(round(cx)), int(round(cy))))
+        self.sim_surface.blit(sprite, sp_rect.topleft)
+
+        # Vehicle class colored badge dot
+        badge_col = self.CLASS_BADGE_COLORS.get(vv.v_class, (255, 255, 255))
+        pygame.draw.circle(self.sim_surface, badge_col, (int(round(cx)), int(round(cy))), 3)
+
+        # Perpendicular right-hand vector relative to heading (dx, dy)
+        rx, ry = -dy, dx
+        half_l = vv.length * 0.45
+        half_w = vv.width * 0.28
+
+        # Dual rear brake lights oriented along heading
+        if braking:
+            for side in (-1.0, 1.0):
+                bx = cx - dx * half_l + rx * (side * half_w)
+                by = cy - dy * half_l + ry * (side * half_w)
+                pygame.draw.circle(self.sim_surface, (255, 45, 45), (int(round(bx)), int(round(by))), 3)
+
+        # Blinking amber turn indicator on vehicles intending left or right turns
+        if vv.turn != "straight" and vv.s > -160.0 and int(self.anim_time * 4.0) % 2 == 0:
+            side = -1.0 if vv.turn == "left" else 1.0
+            tx = cx + dx * half_l + rx * (side * half_w)
+            ty = cy + dy * half_l + ry * (side * half_w)
+            pygame.draw.circle(self.sim_surface, (255, 195, 25), (int(round(tx)), int(round(ty))), 3)
+
+    def render_signals(self) -> None:
+        """Draws 4-phase single-approach signals, All-Red clearance badges, and radial bloom halos."""
+        pygame = self.pygame
+        env = self.session.env
+        is_all_red = getattr(env, "is_all_red", 0) == 1
+
+        for idx, app in enumerate(APPROACH_ORDER):
+            sc = self.signal_coords[idx]
+            is_active = (idx == env.current_phase) and (not is_all_red)
+            tag = app[0]
+
+            if is_active:
+                if env.is_yellow == 1:
+                    self.sim_surface.blit(self.yellow_signal, sc)
+                    halo = self.halo_cache["yellow"]
+                    badge_txt = f"{tag}:Y{env._live_yellow_rem}"
+                else:
+                    self.sim_surface.blit(self.green_signal, sc)
+                    halo = self.halo_cache["green"]
+                    badge_txt = f"{tag}:{env._live_green_rem}s"
             else:
-                col = (46, 204, 113, 70)
-                self.sim_surface.blit(self.greenSignal, sc)
-        else:
-            col = (231, 76, 60, 50)
-            self.sim_surface.blit(self.redSignal, sc)
+                self.sim_surface.blit(self.red_signal, sc)
+                halo = self.halo_cache["red"]
+                if is_all_red:
+                    badge_txt = f"{tag}:AR{env._live_all_red_rem}"
+                else:
+                    red_sec = int(env.red_elapsed[app])
+                    badge_txt = f"{tag}:R{red_sec}"
 
-        # Draw soft radial bloom
-        pygame.draw.circle(halo, col, center, 28)
-        pygame.draw.circle(halo, (col[0], col[1], col[2], col[3] // 2), center, 44)
-        self.sim_surface.blit(halo, (sc[0] - 44, sc[1] - 16))
+            self.sim_surface.blit(halo, (sc[0] - 44, sc[1] - 16))
 
-        # Modern floating countdown badge
-        tx, ty = signalTimerCoods[idx]
-        timer_text = str(sig.signalText)
-        bg_col = (0, 0, 0, 200)
+            tx, ty = self.signal_timer_coords[idx]
+            badge_w, badge_h = 68, 24
+            b_surf = pygame.Surface((badge_w, badge_h), pygame.SRCALPHA)
+            pygame.draw.rect(b_surf, (0, 0, 0, 215), (0, 0, badge_w, badge_h), border_radius=5)
+            border_c = (243, 156, 18) if is_all_red else (200, 210, 230)
+            pygame.draw.rect(b_surf, border_c, (0, 0, badge_w, badge_h), 1, border_radius=5)
+            t_render = self.font_timer.render(badge_txt, True, (255, 255, 255))
+            b_surf.blit(t_render, t_render.get_rect(center=(badge_w // 2, badge_h // 2)))
+            self.sim_surface.blit(b_surf, (tx - 16, ty - 2))
 
-        badge_w, badge_h = 42, 24
-        b_surf = pygame.Surface((badge_w, badge_h), pygame.SRCALPHA)
-        pygame.draw.rect(b_surf, bg_col, (0, 0, badge_w, badge_h), border_radius=5)
-        pygame.draw.rect(b_surf, (200, 210, 230), (0, 0, badge_w, badge_h), 1, border_radius=5)
-
-        t_render = self.fontSignalTimer.render(timer_text, True, (255, 255, 255))
-        t_r = t_render.get_rect(center=(badge_w // 2, badge_h // 2))
-        b_surf.blit(t_render, t_r)
-        self.sim_surface.blit(b_surf, (tx - 5, ty - 2))
-
-    def render_vehicle_enhancements(self, v: Vehicle):
-        """Draws realistic 3D vehicle drop shadow and glowing tail brake lights."""
-        rect = v.currentImage.get_rect()
-        w, h = rect.width, rect.height
-
-        # 1. Translucent Drop Shadow
-        shadow = pygame.Surface((w + 6, h + 6), pygame.SRCALPHA)
-        pygame.draw.ellipse(shadow, (0, 0, 0, 65), (0, 0, w + 4, h + 4))
-        self.sim_surface.blit(shadow, (v.x + 2, v.y + 2))
-
-        # 2. Vehicle Sprite
-        self.sim_surface.blit(v.currentImage, (v.x, v.y))
-
-        # 3. Dynamic Brake Lights when stationary or stopping
-        if v.isBraking:
-            brake_surf = pygame.Surface((w + 10, h + 10), pygame.SRCALPHA)
-            # Position brake lights at the rear of vehicle based on direction
-            if v.direction == "right":
-                rx, ry1, ry2 = 2, h // 4, 3 * h // 4
-            elif v.direction == "left":
-                rx, ry1, ry2 = w - 2, h // 4, 3 * h // 4
-            elif v.direction == "down":
-                ry, rx1, rx2 = 2, w // 4, 3 * w // 4
-                rx, ry1, ry2 = rx1, ry, ry
-            else:  # up
-                ry, rx1, rx2 = h - 2, w // 4, 3 * w // 4
-                rx, ry1, ry2 = rx1, ry, ry
-
-            # Red brake light glow
-            pygame.draw.circle(brake_surf, (255, 40, 40, 220), (int(rx), int(ry1)), 3)
-            pygame.draw.circle(brake_surf, (255, 40, 40, 220), (int(rx), int(ry2)), 3)
-            pygame.draw.circle(brake_surf, (255, 40, 40, 80), (int(rx), int(ry1)), 6)
-            pygame.draw.circle(brake_surf, (255, 40, 40, 80), (int(rx), int(ry2)), 6)
-            self.sim_surface.blit(brake_surf, (v.x, v.y))
-
-    def render_sidebar(self):
-        """Renders the 420px Dark Glassmorphism Research Cockpit on the right."""
+    def render_sidebar(self) -> None:
+        pygame = self.pygame
         sb_x = VIEW_W
         pygame.draw.rect(self.screen, self.C_BG, (sb_x, 0, SIDEBAR_W, WINDOW_HEIGHT))
         pygame.draw.line(self.screen, self.C_CARD_BORDER, (sb_x, 0), (sb_x, WINDOW_HEIGHT), 2)
 
-        meta = PROFILE_METADATA.get(activeProfileName, PROFILE_METADATA["balanced"])
+        sess = self.session
+        env = sess.env
+        tel = sess.last_telemetry or env.get_state_and_telemetry()[1]
+        meta = PROFILE_METADATA.get(sess.active_profile, PROFILE_METADATA["balanced"])
         y = 10
-        card_w = SIDEBAR_W - 20
+        cw = SIDEBAR_W - 20
 
-        # -------------------------------------------------------------
-        # Card 1: Header / Brand & Active Operational Profile
-        # -------------------------------------------------------------
-        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, card_w, 74), border_radius=6)
-        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, card_w, 74), 1, border_radius=6)
+        # Card 1: Header & Status
+        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, cw, 78), border_radius=6)
+        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, cw, 78), 1, border_radius=6)
+        self.screen.blit(self.font_title.render("SEEPAGERL RESEARCH CONSOLE", True, self.C_TEXT_WHITE), (sb_x + 20, y + 6))
 
-        # Title + Version
-        self.screen.blit(self.fontTitle.render("SEEPAGERL RESEARCH CONSOLE", True, self.C_TEXT_WHITE), (sb_x + 20, y + 8))
+        mode_str = "RL (C-GPI)" if sess.controller_mode_rl else "Fixed Timer"
+        mode_col = self.C_ACCENT_GREEN if sess.controller_mode_rl else self.C_ACCENT_ORANGE
+        self.screen.blit(self.font_bold.render(f"Mode: {mode_str}", True, mode_col), (sb_x + 20, y + 29))
+        self.screen.blit(self.font_bold.render(f"Profile: {sess.active_profile.upper()}", True, meta["color"]), (sb_x + 165, y + 29))
+        stat_str = f"t={int(env.current_time)}s | Scen: {sess.scenario_id} | {self.playback_speed:.1f}x | {'PAUSED' if self.paused else 'LIVE'}"
+        self.screen.blit(self.font_small.render(stat_str, True, self.C_TEXT_MUTED), (sb_x + 20, y + 52))
+        y += 86
 
-        # Mode Badge & Profile Pill
-        mode_str = "RL (C-GPI Active)" if controllerModeRL else "Fixed-Time Cycle"
-        mode_col = self.C_ACCENT_GREEN if controllerModeRL else self.C_ACCENT_ORANGE
-        self.screen.blit(self.fontBold.render(f"Mode: {mode_str}", True, mode_col), (sb_x + 20, y + 32))
+        # Card 2: Pillar 1 Physics Telemetry (All 4 Approaches)
+        c2_h = 152
+        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, cw, c2_h), border_radius=6)
+        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, cw, c2_h), 1, border_radius=6)
+        active_lbl = APPROACH_ORDER[env.current_phase].upper()
+        phase_state = "ALL-RED" if getattr(env, "is_all_red", 0) == 1 else ("YELLOW" if env.is_yellow == 1 else "GREEN")
+        self.screen.blit(self.font_header.render(f"PILLAR 1: 4-LEG SEEPAGE ({active_lbl}: {phase_state})", True, self.C_ACCENT_CYAN), (sb_x + 20, y + 7))
 
-        prof_title = activeProfileName.upper().replace("_", " ")
-        self.screen.blit(self.fontBold.render(f"Profile: {prof_title}", True, meta["color"]), (sb_x + 210, y + 32))
+        t_map = tel["t_clear_by_approach"]
+        w_map = tel["wait_by_approach"]
+        bd_map = tel["approach_breakdowns"]
+        row_y = y + 29
+        bar_cols = [self.C_ACCENT_BLUE, self.C_ACCENT_ORANGE, self.C_ACCENT_CYAN, self.C_ACCENT_PURPLE]
+        for idx, (app, bcol) in enumerate(zip(APPROACH_ORDER, bar_cols)):
+            is_cur = (idx == env.current_phase) and not getattr(env, "is_all_red", 0)
+            tag_c = self.C_ACCENT_GREEN if is_cur else self.C_TEXT_WHITE
+            seep_pct = bd_map[app]["alpha_seep"] * 100.0
+            line_txt = f"{app:<5} Tc={t_map[app]:4.1f}s Sp={seep_pct:2.0f}% W={w_map[app]:4.1f}s"
+            self.screen.blit(self.font_mono.render(line_txt, True, tag_c), (sb_x + 20, row_y))
+            pygame.draw.rect(self.screen, (32, 36, 54), (sb_x + 275, row_y + 4, 115, 6), border_radius=3)
+            bar_w = int(min(1.0, self.disp_app_t[app] / float(MAX_GREEN_DURATION)) * 115)
+            if bar_w > 0:
+                pygame.draw.rect(self.screen, bcol, (sb_x + 275, row_y + 4, bar_w, 6), border_radius=3)
+            row_y += 23
 
-        # Sim Time & Speed
-        time_txt = f"Sim Time: {timeElapsed}s | Speed: {playbackSpeed:.1f}x | {'PAUSED' if simulationPaused else 'RUNNING'}"
-        self.screen.blit(self.fontSmall.render(time_txt, True, self.C_TEXT_MUTED), (sb_x + 20, y + 52))
+        max_w = max(w_map.values())
+        w_col = self.C_ACCENT_RED if max_w >= STARVATION_WAIT_THRESHOLD - 5.0 else self.C_ACCENT_GREEN
+        self.screen.blit(self.font_small.render(f"W_max Bound: {STARVATION_WAIT_THRESHOLD:.0f}s | Peak Wait: {max_w:.1f}s (4-Phase LHD)", True, w_col), (sb_x + 20, y + 127))
+        y += c2_h + 8
 
-        y += 84
+        # Card 3: Pillar 2 Action Mask, Source Tag & Q-Values (12 Actions: N/E/S/W x 3-6s/4-11s/5-16s)
+        c3_h = 158
+        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, cw, c3_h), border_radius=6)
+        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, cw, c3_h), 1, border_radius=6)
+        self.screen.blit(self.font_header.render("PILLAR 2: FRAP C-GPI & EDF MASK", True, self.C_ACCENT_ORANGE), (sb_x + 20, y + 7))
 
-        # -------------------------------------------------------------
-        # Card 2: Pillar 1 Seepage & Blockage Telemetry
-        # -------------------------------------------------------------
-        c2_h = 160
-        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, card_w, c2_h), border_radius=6)
-        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, card_w, c2_h), 1, border_radius=6)
+        src_tag = sess.last_decision_source.upper()
+        self.screen.blit(self.font_mono_bold.render(f"Src: {src_tag}", True, self.C_ACCENT_CYAN), (sb_x + 252, y + 8))
 
-        self.screen.blit(self.fontCardHeader.render("PILLAR 1: SEEPAGE QUEUE DYNAMICS", True, self.C_ACCENT_CYAN), (sb_x + 20, y + 8))
+        # 4 rows (N, E, S, W) x 3 gap-out modes (3-6s, 4-11s, 5-16s)
+        qv = sess.last_q_values
+        for p_i, app in enumerate(APPROACH_ORDER):
+            py = y + 29 + p_i * 25
+            self.screen.blit(self.font_mono_bold.render(app[0], True, self.C_TEXT_MUTED), (sb_x + 20, py + 4))
+            for g_i in range(3):
+                a_idx = p_i * 3 + g_i
+                mode_label = GREEN_MODE_SPECS[g_i][3]
+                px = sb_x + 36 + g_i * 58
+                pw, ph = 52, 20
+                is_chosen = a_idx == sess.last_action
+                is_masked = not np.isfinite(sess.last_mask[a_idx])
+                col = self.C_ACCENT_GREEN if is_chosen else ((45, 25, 25) if is_masked else (30, 35, 50))
+                border = (255, 255, 255) if is_chosen else (self.C_ACCENT_RED if is_masked else self.C_CARD_BORDER)
+                pygame.draw.rect(self.screen, col, (px, py, pw, ph), border_radius=4)
+                pygame.draw.rect(self.screen, border, (px, py, pw, ph), 1, border_radius=4)
+                t_surf = self.font_mono_bold.render(mode_label, True, (255, 255, 255) if not is_masked else (180, 100, 100))
+                self.screen.blit(t_surf, t_surf.get_rect(center=(px + pw // 2, py + ph // 2)))
+            q_row_txt = f"Q={qv[p_i*3]:+.1f} {qv[p_i*3+1]:+.1f} {qv[p_i*3+2]:+.1f}"
+            self.screen.blit(self.font_mono.render(q_row_txt, True, self.C_TEXT_MUTED), (sb_x + 216, py + 4))
 
-        queues = get_approach_queue_snapshots()
-        _, telemetry = build_seepage_rl_state(
-            queues=queues,
-            red_elapsed=redElapsed,
-            current_phase=phaseToGroup[currentGreen],
-            is_yellow=currentYellow,
-            params=seepageParams,
-        )
+        m_active = bool(getattr(sess, "last_mask_forced", False))
+        m_txt = "EDF LOOK-AHEAD MASK ACTIVE (W_max Guard)" if m_active else "EDF Mask Idle: All Eligible Legs Valid"
+        self.screen.blit(self.font_small.render(m_txt, True, self.C_ACCENT_RED if m_active else self.C_TEXT_MUTED), (sb_x + 20, y + 135))
+        y += c3_h + 8
 
-        ns_t = telemetry["t_clear_ns"]
-        ew_t = telemetry["t_clear_ew"]
-        ns_seep = telemetry["ns_breakdown"]["alpha_seep"] * 100.0
-        ew_seep = telemetry["ew_breakdown"]["alpha_seep"] * 100.0
-        ns_hv = telemetry["ns_breakdown"]["rho_hv"] * 100.0
-        ew_hv = telemetry["ew_breakdown"]["rho_hv"] * 100.0
-        wait_ns = telemetry["wait_ns"]
-        wait_ew = telemetry["wait_ew"]
+        # Card 4: Pillar 3 EQPI
+        c4_h = 192
+        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, cw, c4_h), border_radius=6)
+        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, cw, c4_h), 1, border_radius=6)
+        self.screen.blit(self.font_header.render("PILLAR 3: EXACT COUNTERFACTUALS (EQPI)", True, self.C_ACCENT_GREEN), (sb_x + 20, y + 7))
 
-        # NS Row
-        self.screen.blit(self.fontBold.render(f"North-South Corridor (T_clear={ns_t:.1f}s)", True, self.C_TEXT_WHITE), (sb_x + 20, y + 32))
-        ns_metrics = f"Seep Fraction: {ns_seep:.0f}%  |  HV Blockage: {ns_hv:.0f}%  |  Wait: {wait_ns:.1f}s"
-        self.screen.blit(self.fontMono.render(ns_metrics, True, self.C_TEXT_MUTED), (sb_x + 20, y + 50))
-        # NS Gauge Bar
-        bar_w = int(min(1.0, ns_t / 15.0) * 360)
-        pygame.draw.rect(self.screen, (32, 36, 54), (sb_x + 20, y + 68, 360, 6), border_radius=3)
-        pygame.draw.rect(self.screen, self.C_ACCENT_BLUE, (sb_x + 20, y + 68, bar_w, 6), border_radius=3)
+        rep = sess.last_report
+        if rep is not None:
+            self.screen.blit(self.font_bold.render(f"Chosen: {rep.chosen_phase}-{rep.chosen_green_sec}s  vs  {rep.runner_up_phase}-{rep.runner_up_green_sec}s", True, self.C_TEXT_WHITE), (sb_x + 20, y + 28))
+            self.screen.blit(self.font_mono.render(f"Margin dQ={rep.scalar_margin:+.2f} | Simplex L2={rep.min_weight_shift_l2:.3f}", True, self.C_TEXT_MUTED), (sb_x + 20, y + 47))
 
-        # EW Row
-        self.screen.blit(self.fontBold.render(f"East-West Corridor (T_clear={ew_t:.1f}s)", True, self.C_TEXT_WHITE), (sb_x + 20, y + 84))
-        ew_metrics = f"Seep Fraction: {ew_seep:.0f}%  |  HV Blockage: {ew_hv:.0f}%  |  Wait: {wait_ew:.1f}s"
-        self.screen.blit(self.fontMono.render(ew_metrics, True, self.C_TEXT_MUTED), (sb_x + 20, y + 102))
-        # EW Gauge Bar
-        bar_ew = int(min(1.0, ew_t / 15.0) * 360)
-        pygame.draw.rect(self.screen, (32, 36, 54), (sb_x + 20, y + 120, 360, 6), border_radius=3)
-        pygame.draw.rect(self.screen, self.C_ACCENT_ORANGE, (sb_x + 20, y + 120, bar_ew, 6), border_radius=3)
+            # Signed Component Contribution Bar (proportional to abs(contrib_i), exact signs shown)
+            c_com = abs(rep.component_contributions["commuter"])
+            c_fai = abs(rep.component_contributions["fairness"])
+            c_frg = abs(rep.component_contributions["freight"])
+            tot_abs = max(1e-9, c_com + c_fai + c_frg)
+            w_com = int((c_com / tot_abs) * 360)
+            w_fai = int((c_fai / tot_abs) * 360)
+            w_frg = max(0, 360 - w_com - w_fai)
+            bx, by = sb_x + 20, y + 67
+            pygame.draw.rect(self.screen, self.C_ACCENT_BLUE, (bx, by, w_com, 10))
+            pygame.draw.rect(self.screen, self.C_ACCENT_ORANGE, (bx + w_com, by, w_fai, 10))
+            pygame.draw.rect(self.screen, self.C_ACCENT_PURPLE, (bx + w_com + w_fai, by, w_frg, 10))
 
-        # Starvation Status text
-        w_max_col = self.C_ACCENT_RED if max(wait_ns, wait_ew) >= STARVATION_WAIT_THRESHOLD else self.C_ACCENT_GREEN
-        starv_txt = f"Starvation Limit: {STARVATION_WAIT_THRESHOLD:.0f}s  |  Status: {'CRITICAL BOUND TRIGGERED' if max(wait_ns, wait_ew) >= STARVATION_WAIT_THRESHOLD else 'Within Safe Bounds'}"
-        self.screen.blit(self.fontSmall.render(starv_txt, True, w_max_col), (sb_x + 20, y + 136))
+            c_str = (
+                f"Comm:{rep.component_contributions['commuter']:+.2f} | "
+                f"Fair:{rep.component_contributions['fairness']:+.2f} | "
+                f"Frgt:{rep.component_contributions['freight']:+.2f}"
+            )
+            self.screen.blit(self.font_mono.render(c_str, True, self.C_TEXT_WHITE), (sb_x + 20, y + 83))
 
-        y += c2_h + 10
-
-        # -------------------------------------------------------------
-        # Card 3: Pillar 2 Action Space & Starvation Guard
-        # -------------------------------------------------------------
-        c3_h = 145
-        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, card_w, c3_h), border_radius=6)
-        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, card_w, c3_h), 1, border_radius=6)
-
-        self.screen.blit(self.fontCardHeader.render("PILLAR 2: CONSTRAINED POLICY & ACTION MASK", True, self.C_ACCENT_ORANGE), (sb_x + 20, y + 8))
-
-        mask = compute_starvation_mask(
-            wait_ns=wait_ns, wait_ew=wait_ew,
-            t_clear_ns=ns_t, t_clear_ew=ew_t,
-            w_max=STARVATION_WAIT_THRESHOLD,
-            enable_mask=starvationMaskActive,
-        )
-
-        chosen_idx = lastDecisionReport.chosen_action_idx if lastDecisionReport else 1
-
-        # 6 Action Space Pills Matrix
-        px = sb_x + 20
-        py = y + 34
-        for a_idx, (p_str, _, g_sec) in ACTION_SPACE.items():
-            pill_w = 55
-            pill_h = 24
-            is_chosen = (a_idx == chosen_idx)
-            is_masked = not np.isfinite(mask[a_idx])
-
-            if is_chosen:
-                col = self.C_ACCENT_GREEN
-                border = (255, 255, 255)
-            elif is_masked:
-                col = (45, 25, 25)
-                border = self.C_ACCENT_RED
-            else:
-                col = (30, 35, 50)
-                border = self.C_CARD_BORDER
-
-            pygame.draw.rect(self.screen, col, (px, py, pill_w, pill_h), border_radius=4)
-            pygame.draw.rect(self.screen, border, (px, py, pill_w, pill_h), 1, border_radius=4)
-
-            a_text = f"{p_str}-{g_sec}s"
-            txt_c = (255, 255, 255) if not is_masked else (180, 100, 100)
-            t_surf = self.fontMonoBold.render(a_text, True, txt_c)
-            self.screen.blit(t_surf, t_surf.get_rect(center=(px + pill_w // 2, py + pill_h // 2)))
-
-            px += pill_w + 7
-            if a_idx == 2:
-                px = sb_x + 20
-                py += pill_h + 6
-
-        # Mask Explanation line
-        mask_state = "HARD ACTION MASK ACTIVE (Starvation Overridden)" if np.any(~np.isfinite(mask)) else "Starvation Mask Idle: All 6 Actions Valid"
-        m_col = self.C_ACCENT_RED if np.any(~np.isfinite(mask)) else self.C_TEXT_MUTED
-        self.screen.blit(self.fontSmall.render(mask_state, True, m_col), (sb_x + 20, y + 102))
-
-        # C-GPI status
-        cgpi_txt = f"C-GPI Profile Switch Latency: < 0.2 ms (Zero Retraining)"
-        self.screen.blit(self.fontSmall.render(cgpi_txt, True, self.C_ACCENT_CYAN), (sb_x + 20, y + 122))
-
-        y += c3_h + 10
-
-        # -------------------------------------------------------------
-        # Card 4: Pillar 3 Explainable AI (EQPI) & Decision Boundary
-        # -------------------------------------------------------------
-        c4_h = 180
-        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, card_w, c4_h), border_radius=6)
-        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, card_w, c4_h), 1, border_radius=6)
-
-        self.screen.blit(self.fontCardHeader.render("PILLAR 3: EXPLAINABLE AI (EQPI)", True, self.C_ACCENT_GREEN), (sb_x + 20, y + 8))
-
-        if lastDecisionReport:
-            rep = lastDecisionReport
-            d_hdr = f"Selected: {rep.chosen_phase}-{rep.chosen_green_sec}s  vs  Runner-up: {rep.runner_up_phase}-{rep.runner_up_green_sec}s"
-            self.screen.blit(self.fontBold.render(d_hdr, True, self.C_TEXT_WHITE), (sb_x + 20, y + 30))
-
-            m_str = f"Winning Margin: Delta_Q = {rep.scalar_margin:+.2f}  |  Confidence L2: {rep.min_weight_shift_l2:.3f}"
-            self.screen.blit(self.fontMono.render(m_str, True, self.C_TEXT_MUTED), (sb_x + 20, y + 50))
-
-            # Tripartite Stacked Attribution Bar
-            tp_pct = rep.component_attribution_pct.get("throughput_pct", 0.0)
-            wait_pct = rep.component_attribution_pct.get("wait_pct", 0.0)
-            prio_pct = rep.component_attribution_pct.get("priority_pct", 0.0)
-
-            total_bar = 360
-            w_tp = int(max(0.0, tp_pct / 100.0) * total_bar)
-            w_wt = int(max(0.0, wait_pct / 100.0) * total_bar)
-            w_pr = max(0, total_bar - w_tp - w_wt)
-
-            bx = sb_x + 20
-            by = y + 70
-            pygame.draw.rect(self.screen, self.C_ACCENT_BLUE, (bx, by, w_tp, 10))
-            pygame.draw.rect(self.screen, self.C_ACCENT_ORANGE, (bx + w_tp, by, w_wt, 10))
-            pygame.draw.rect(self.screen, self.C_ACCENT_PURPLE, (bx + w_tp + w_wt, by, w_pr, 10))
-
-            attr_leg = f"Throughput: {tp_pct:+.0f}%  |  Delay Reduc: {wait_pct:+.0f}%  |  Priority: {prio_pct:+.0f}%"
-            self.screen.blit(self.fontSmall.render(attr_leg, True, self.C_TEXT_WHITE), (sb_x + 20, y + 86))
-
-            # Tipping Point Radar
-            opp_dir = "EW" if rep.chosen_phase == "NS" else "NS"
-            tip1 = f"• +{rep.opposing_trucks_to_flip} heavy truck(s) on {opp_dir} flips clearance bucket"
-            tip2 = f"• +{rep.opposing_wait_sec_to_mask_flip:.1f}s wait on {opp_dir} forces hard starvation switch"
-            self.screen.blit(self.fontBold.render("PHYSICAL SENSOR TIPPING POINTS:", True, self.C_ACCENT_ORANGE), (sb_x + 20, y + 110))
-            self.screen.blit(self.fontNormal.render(tip1, True, self.C_TEXT_WHITE), (sb_x + 20, y + 130))
-            self.screen.blit(self.fontNormal.render(tip2, True, self.C_TEXT_WHITE), (sb_x + 20, y + 148))
-
+            opp = rep.tipping_phase or rep.runner_up_phase
+            self.screen.blit(self.font_bold.render("EXACT TIPPING POINTS (RUNNER-UP):", True, self.C_ACCENT_ORANGE), (sb_x + 20, y + 106))
+            self.screen.blit(self.font_normal.render(f"• +{rep.opposing_trucks_to_flip} Trucks | +{rep.opposing_buses_to_flip} Buses | +{rep.opposing_cars_to_flip} Cars on {opp}", True, self.C_TEXT_WHITE), (sb_x + 20, y + 126))
+            self.screen.blit(self.font_normal.render(f"• +{rep.opposing_bikes_to_flip} Bikes or +{rep.opposing_wait_sec_to_mask_flip:.1f}s Wait triggers flip", True, self.C_TEXT_WHITE), (sb_x + 20, y + 146))
         else:
-            self.screen.blit(self.fontNormal.render(lastDecisionDetails, True, self.C_TEXT_MUTED), (sb_x + 20, y + 40))
+            self.screen.blit(self.font_normal.render(f"Controller: {sess.last_decision_source}", True, self.C_TEXT_MUTED), (sb_x + 20, y + 40))
+        y += c4_h + 8
 
-        y += c4_h + 10
+        # Card 5: Profile-Flip Sensitivity
+        c5_h = 72
+        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, cw, c5_h), border_radius=6)
+        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, cw, c5_h), 1, border_radius=6)
+        self.screen.blit(self.font_header.render("INSTANT PROFILE FLIP SENSITIVITY", True, self.C_ACCENT_PURPLE), (sb_x + 20, y + 7))
 
-        # -------------------------------------------------------------
-        # Card 5: Profile Sensitivity Radar
-        # -------------------------------------------------------------
-        c5_h = 75
-        pygame.draw.rect(self.screen, self.C_CARD, (sb_x + 10, y, card_w, c5_h), border_radius=6)
-        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (sb_x + 10, y, card_w, c5_h), 1, border_radius=6)
-
-        self.screen.blit(self.fontCardHeader.render("INSTANT PROFILE FLIP SENSITIVITY", True, self.C_ACCENT_PURPLE), (sb_x + 20, y + 8))
-
-        if lastDecisionReport and lastDecisionReport.profile_flips:
-            flips = lastDecisionReport.profile_flips
-            flip_text = f"Flips immediately to {flips[0][1]}-{flips[0][2]}s under '{flips[0][0].replace('_', ' ')}'"
+        if rep and rep.profile_flips:
+            fl = rep.profile_flips[0]
+            flip_txt = f"Flips to {fl[1]}-{fl[2]}s under '{fl[0].replace('_', ' ')}'"
             f_col = self.C_ACCENT_ORANGE
         else:
-            flip_text = "Action is invariant under all 4 canonical profile weights"
+            flip_txt = "Action invariant across all 4 canonical profiles"
             f_col = self.C_ACCENT_GREEN
+        self.screen.blit(self.font_normal.render(flip_txt, True, f_col), (sb_x + 20, y + 29))
+        self.screen.blit(self.font_small.render("Evaluated analytically on Simplex^3 in <0.1 ms", True, self.C_TEXT_MUTED), (sb_x + 20, y + 49))
 
-        self.screen.blit(self.fontNormal.render(flip_text, True, f_col), (sb_x + 20, y + 32))
-        self.screen.blit(self.fontSmall.render("Audited analytically in < 0.1 ms per step", True, self.C_TEXT_MUTED), (sb_x + 20, y + 52))
-
-    def render_bottom_panel(self):
-        """Renders the bottom 194px Analytics & Interactive Operator Ribbon."""
+    def render_bottom_panel(self, tel: Dict[str, Any]) -> None:
+        pygame = self.pygame
         by = VIEW_H
         pygame.draw.rect(self.screen, self.C_BG, (0, by, VIEW_W, BOTTOM_H))
         pygame.draw.line(self.screen, self.C_CARD_BORDER, (0, by), (VIEW_W, by), 2)
 
-        # -------------------------------------------------------------
-        # Left Panel (Analytics & Queue Composition, 500px wide)
-        # -------------------------------------------------------------
+        # Left Panel: Queue Breakdown + Live Sparkline
         pygame.draw.rect(self.screen, self.C_CARD, (10, by + 10, 495, BOTTOM_H - 20), border_radius=6)
         pygame.draw.rect(self.screen, self.C_CARD_BORDER, (10, by + 10, 495, BOTTOM_H - 20), 1, border_radius=6)
+        self.screen.blit(self.font_header.render("LIVE QUEUE COMPOSITION & THROUGHPUT", True, self.C_TEXT_WHITE), (20, by + 16))
 
-        self.screen.blit(self.fontCardHeader.render("REAL-TIME QUEUE & TRAFFIC COMPOSITION", True, self.C_TEXT_WHITE), (20, by + 18))
-
-        # Aggregate class counts per corridor
-        q_ns = {"bike": 0, "rickshaw": 0, "car": 0, "bus": 0, "truck": 0}
-        q_ew = {"bike": 0, "rickshaw": 0, "car": 0, "bus": 0, "truck": 0}
-        for d in ("down", "up"):
-            for lane in range(3):
-                for v in vehicles[d][lane]:
-                    if v.crossed == 0 and v.vehicleClass in q_ns:
-                        q_ns[v.vehicleClass] += 1
-        for d in ("right", "left"):
-            for lane in range(3):
-                for v in vehicles[d][lane]:
-                    if v.crossed == 0 and v.vehicleClass in q_ew:
-                        q_ew[v.vehicleClass] += 1
-
-        # Render mini vehicle breakdown table
+        c_map = tel["approach_counts"]
         classes = ["bike", "rickshaw", "car", "bus", "truck"]
-        cols = [(46, 204, 113), (241, 196, 15), (52, 152, 219), (155, 89, 182), (230, 126, 34)]
         labels = ["2W", "Auto", "Car", "Bus", "Truck"]
+        cols = [self.CLASS_BADGE_COLORS[c] for c in classes]
 
-        # Table Header
-        self.screen.blit(self.fontBold.render("Class", True, self.C_TEXT_MUTED), (20, by + 42))
-        self.screen.blit(self.fontBold.render("NS Queue", True, self.C_TEXT_MUTED), (80, by + 42))
-        self.screen.blit(self.fontBold.render("EW Queue", True, self.C_TEXT_MUTED), (160, by + 42))
-        self.screen.blit(self.fontBold.render("PCU Equiv", True, self.C_TEXT_MUTED), (245, by + 42))
+        self.screen.blit(self.font_bold.render("Class", True, self.C_TEXT_MUTED), (20, by + 38))
+        for idx, hdr in enumerate(("N", "E", "S", "W", "PCU")):
+            self.screen.blit(self.font_bold.render(hdr, True, self.C_TEXT_MUTED), (76 + idx * 30, by + 38))
 
-        ty = by + 62
+        ty = by + 58
         for cls_name, lbl, col in zip(classes, labels, cols):
             pygame.draw.circle(self.screen, col, (25, ty + 6), 4)
-            self.screen.blit(self.fontNormal.render(lbl, True, self.C_TEXT_WHITE), (35, ty))
-            self.screen.blit(self.fontMonoBold.render(str(q_ns[cls_name]), True, self.C_ACCENT_BLUE), (90, ty))
-            self.screen.blit(self.fontMonoBold.render(str(q_ew[cls_name]), True, self.C_ACCENT_ORANGE), (170, ty))
-            pcu_val = PCU_WEIGHTS.get(cls_name, 1.0)
-            self.screen.blit(self.fontMono.render(f"{pcu_val:.1f} PCU", True, self.C_TEXT_MUTED), (250, ty))
+            self.screen.blit(self.font_normal.render(lbl, True, self.C_TEXT_WHITE), (35, ty))
+            for a_i, app in enumerate(APPROACH_ORDER):
+                c_col = self.C_ACCENT_BLUE if a_i % 2 == 0 else self.C_ACCENT_ORANGE
+                self.screen.blit(self.font_mono_bold.render(str(c_map[app][cls_name]), True, c_col), (76 + a_i * 30, ty))
+            self.screen.blit(self.font_mono.render(f"{PCU_WEIGHTS[cls_name]:.1f}", True, self.C_TEXT_MUTED), (196, ty))
             ty += 20
 
-        # Overall Throughput summary box on the right of analytics panel
-        total_p = sum(vehicles[d]["crossed"] for d in directionNumbers.values())
-        cur_tp = float(total_p) / max(1.0, float(timeElapsed))
+        # Throughput Sparkline + Totals
+        bx = 240
+        pygame.draw.rect(self.screen, (18, 20, 32), (bx, by + 38, 255, 130), border_radius=6)
+        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (bx, by + 38, 255, 130), 1, border_radius=6)
 
-        bx = 330
-        pygame.draw.rect(self.screen, (18, 20, 32), (bx, by + 42, 160, 120), border_radius=6)
-        pygame.draw.rect(self.screen, self.C_CARD_BORDER, (bx, by + 42, 160, 120), 1, border_radius=6)
+        total_p = sum(self.session.env.class_discharged_counts.values())
+        cur_tp = float(total_p) / max(1.0, self.session.env.current_time)
+        self.screen.blit(self.font_small.render(f"Cleared: {total_p}  |  Rate: {cur_tp:.2f} veh/s", True, self.C_ACCENT_GREEN), (bx + 10, by + 46))
 
-        self.screen.blit(self.fontSmall.render("Total Vehicles Cleared", True, self.C_TEXT_MUTED), (bx + 12, by + 50))
-        self.screen.blit(self.fontTitle.render(f"{total_p}", True, self.C_ACCENT_GREEN), (bx + 12, by + 68))
-        self.screen.blit(self.fontSmall.render("Throughput Rate", True, self.C_TEXT_MUTED), (bx + 12, by + 98))
-        self.screen.blit(self.fontBold.render(f"{cur_tp:.2f} veh/sec", True, self.C_TEXT_WHITE), (bx + 12, by + 116))
-        self.screen.blit(self.fontSmall.render(f"({cur_tp * 60:.0f} veh/min)", True, self.C_TEXT_MUTED), (bx + 12, by + 136))
+        hist = self.session.throughput_history
+        if len(hist) >= 2:
+            max_tp = max(2.0, max(hist))
+            pts = [
+                (bx + 10 + (i / (len(hist) - 1)) * 235.0, by + 152 - (v / max_tp) * 75.0)
+                for i, v in enumerate(hist)
+            ]
+            pygame.draw.aalines(self.screen, self.C_ACCENT_CYAN, False, pts)
 
-        # -------------------------------------------------------------
-        # Right Panel (Interactive Control Cockpit Buttons, 530px wide)
-        # -------------------------------------------------------------
+        # Right Panel: Interactive Buttons
         pygame.draw.rect(self.screen, self.C_CARD, (515, by + 10, VIEW_W - 525, BOTTOM_H - 20), border_radius=6)
         pygame.draw.rect(self.screen, self.C_CARD_BORDER, (515, by + 10, VIEW_W - 525, BOTTOM_H - 20), 1, border_radius=6)
+        self.screen.blit(self.font_header.render("OPERATOR CONTROLS (CLICK OR HOTKEYS)", True, self.C_ACCENT_GREEN), (525, by + 16))
 
-        self.screen.blit(self.fontCardHeader.render("INTERACTIVE OPERATOR COCKPIT (CLICK OR USE HOTKEYS)", True, self.C_ACCENT_GREEN), (525, by + 18))
+        sess = self.session
+        self.btn_balanced.is_active = sess.active_profile == "balanced"
+        self.btn_commuter.is_active = sess.active_profile == "commuter_priority"
+        self.btn_freight.is_active = sess.active_profile == "freight_priority"
+        self.btn_emergency.is_active = sess.active_profile == "emergency_corridor"
+        self.btn_mode.is_active = sess.controller_mode_rl
+        self.btn_mask.is_active = sess.starvation_mask_active
+        self.btn_pause.is_active = self.paused
 
-        # Update button active states
-        self.btn_balanced.is_active = (activeProfileName == "balanced")
-        self.btn_commuter.is_active = (activeProfileName == "commuter_priority")
-        self.btn_freight.is_active = (activeProfileName == "freight_priority")
-        self.btn_emergency.is_active = (activeProfileName == "emergency_corridor")
-        self.btn_mode.is_active = controllerModeRL
-        self.btn_mask.is_active = starvationMaskActive
-        self.btn_pause.is_active = simulationPaused
-
-        # Draw all interactive buttons
         for btn in self.buttons:
-            btn.draw(self.screen, self.fontBold, self.fontSmall)
+            btn.draw(self.screen, self.font_bold, self.font_small)
 
-    def handle_mouse_click(self, pos: Tuple[int, int]):
-        global activeProfileName, controllerModeRL, starvationMaskActive, simulationPaused, playbackSpeed
+    def _cycle_scenario(self) -> None:
+        idx = SCENARIO_CYCLE.index(self.session.scenario_id) if self.session.scenario_id in SCENARIO_CYCLE else 0
+        next_scen = SCENARIO_CYCLE[(idx + 1) % len(SCENARIO_CYCLE)]
+        self.session.reset_scenario(scenario_id=next_scen)
 
+    def handle_click(self, pos: Tuple[int, int]) -> None:
+        sess = self.session
         if self.btn_balanced.rect.collidepoint(pos):
-            activeProfileName = "balanced"
-            rlAgent.set_active_profile("balanced")
-            print("[CONTROL] Switched profile to Balanced")
+            sess.set_profile("balanced")
         elif self.btn_commuter.rect.collidepoint(pos):
-            activeProfileName = "commuter_priority"
-            rlAgent.set_active_profile("commuter_priority")
-            print("[CONTROL] Switched profile to Commuter Priority")
+            sess.set_profile("commuter_priority")
         elif self.btn_freight.rect.collidepoint(pos):
-            activeProfileName = "freight_priority"
-            rlAgent.set_active_profile("freight_priority")
-            print("[CONTROL] Switched profile to Freight Priority")
+            sess.set_profile("freight_priority")
         elif self.btn_emergency.rect.collidepoint(pos):
-            activeProfileName = "emergency_corridor"
-            rlAgent.set_active_profile("emergency_corridor")
-            print("[CONTROL] Switched profile to Emergency Corridor")
+            sess.set_profile("emergency_corridor")
+        elif self.btn_scenario.rect.collidepoint(pos):
+            self._cycle_scenario()
         elif self.btn_mode.rect.collidepoint(pos):
-            controllerModeRL = not controllerModeRL
-            print(f"[CONTROL] Mode toggled: {'RL (C-GPI)' if controllerModeRL else 'Fixed Baseline'}")
+            sess.controller_mode_rl = not sess.controller_mode_rl
         elif self.btn_mask.rect.collidepoint(pos):
-            starvationMaskActive = not starvationMaskActive
-            print(f"[CONTROL] Starvation Action Mask: {'ENABLED' if starvationMaskActive else 'DISABLED'}")
+            sess.starvation_mask_active = not sess.starvation_mask_active
         elif self.btn_pause.rect.collidepoint(pos):
-            simulationPaused = not simulationPaused
-            print(f"[CONTROL] Simulation {'PAUSED' if simulationPaused else 'RESUMED'}")
+            self.paused = not self.paused
         elif self.btn_speed.rect.collidepoint(pos):
-            speeds_cycle = [0.5, 1.0, 2.0, 4.0]
-            curr_idx = speeds_cycle.index(playbackSpeed) if playbackSpeed in speeds_cycle else 1
-            playbackSpeed = speeds_cycle[(curr_idx + 1) % len(speeds_cycle)]
-            print(f"[CONTROL] Playback Speed: {playbackSpeed}x")
+            speeds = [0.5, 1.0, 2.0, 4.0]
+            i = speeds.index(self.playback_speed) if self.playback_speed in speeds else 1
+            self.playback_speed = speeds[(i + 1) % len(speeds)]
         elif self.btn_truck_surge.rect.collidepoint(pos):
-            inject_heavy_vehicle_surge()
+            sess.env.inject_vehicles("East", "truck", 3)
+            sess.env.inject_vehicles("West", "bus", 2)
         elif self.btn_bike_surge.rect.collidepoint(pos):
-            inject_two_wheeler_surge()
+            sess.env.inject_vehicles("North", "bike", 6)
+            sess.env.inject_vehicles("South", "bike", 6)
 
-    def handle_keyboard_input(self, event):
-        global activeProfileName, controllerModeRL, starvationMaskActive, simulationPaused, playbackSpeed
-
+    def handle_key(self, event: Any) -> None:
+        pygame = self.pygame
+        sess = self.session
         if event.key == pygame.K_1:
-            activeProfileName = "balanced"
-            rlAgent.set_active_profile("balanced")
-            print("[CONTROL] Switched profile to Balanced")
+            sess.set_profile("balanced")
         elif event.key == pygame.K_2:
-            activeProfileName = "commuter_priority"
-            rlAgent.set_active_profile("commuter_priority")
-            print("[CONTROL] Switched profile to Commuter Priority")
+            sess.set_profile("commuter_priority")
         elif event.key == pygame.K_3:
-            activeProfileName = "freight_priority"
-            rlAgent.set_active_profile("freight_priority")
-            print("[CONTROL] Switched profile to Freight Priority")
+            sess.set_profile("freight_priority")
         elif event.key == pygame.K_4:
-            activeProfileName = "emergency_corridor"
-            rlAgent.set_active_profile("emergency_corridor")
-            print("[CONTROL] Switched profile to Emergency Corridor")
+            sess.set_profile("emergency_corridor")
+        elif event.key == pygame.K_n:
+            self._cycle_scenario()
         elif event.key == pygame.K_m:
-            controllerModeRL = not controllerModeRL
-            print(f"[CONTROL] Controller Mode: {'RL' if controllerModeRL else 'Fixed Baseline'}")
+            sess.controller_mode_rl = not sess.controller_mode_rl
         elif event.key == pygame.K_s:
-            starvationMaskActive = not starvationMaskActive
-            print(f"[CONTROL] Starvation Action Mask: {'ENABLED' if starvationMaskActive else 'DISABLED'}")
+            sess.starvation_mask_active = not sess.starvation_mask_active
         elif event.key == pygame.K_SPACE:
-            simulationPaused = not simulationPaused
-            print(f"[CONTROL] Simulation {'PAUSED' if simulationPaused else 'RESUMED'}")
+            self.paused = not self.paused
         elif event.key in (pygame.K_PLUS, pygame.K_EQUALS):
-            playbackSpeed = min(4.0, playbackSpeed * 2.0)
-            print(f"[CONTROL] Speed: {playbackSpeed}x")
+            self.playback_speed = min(4.0, self.playback_speed * 2.0)
         elif event.key in (pygame.K_MINUS, pygame.K_UNDERSCORE):
-            playbackSpeed = max(0.5, playbackSpeed / 2.0)
-            print(f"[CONTROL] Speed: {playbackSpeed}x")
+            self.playback_speed = max(0.5, self.playback_speed / 2.0)
         elif event.key == pygame.K_b:
-            inject_heavy_vehicle_surge()
+            sess.env.inject_vehicles("East", "truck", 3)
+            sess.env.inject_vehicles("West", "bus", 2)
         elif event.key == pygame.K_t:
-            inject_two_wheeler_surge()
+            sess.env.inject_vehicles("North", "bike", 6)
+            sess.env.inject_vehicles("South", "bike", 6)
+        elif event.key == pygame.K_p:
+            pygame.image.save(self.screen, str(IMAGES_DIR / "dashboard_screenshot.png"))
 
-    def run_loop(self):
+    def run_loop(self, max_frames: Optional[int] = None, screenshot_path: Optional[str] = None) -> None:
+        pygame = self.pygame
         clock = pygame.time.Clock()
+        accumulator = 1.0 if (self.session.env.current_time == 0.0 and not self.paused and max_frames is None) else 0.0
+        frames = 0
 
         while True:
+            dt_sec = min(clock.tick(60) / 1000.0, 0.05)
+            self.anim_time += dt_sec
             mouse_pos = pygame.mouse.get_pos()
             for btn in self.buttons:
                 btn.check_hover(mouse_pos)
@@ -1193,49 +1534,77 @@ class SimulationApp:
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     pygame.quit()
-                    sys.exit()
-                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    self.handle_mouse_click(event.pos)
+                    return
+                if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    self.handle_click(event.pos)
                 elif event.type == pygame.KEYDOWN:
-                    self.handle_keyboard_input(event)
+                    self.handle_key(event)
 
-            # ---------------------------------------------------------
-            # 1. Render Native Simulation Canvas (1400 x 800)
-            # ---------------------------------------------------------
+            _, tel = self.session.env.get_state_and_telemetry()
+            if not self.paused:
+                dt_sim = dt_sec * self.playback_speed
+                accumulator += dt_sim
+                ticks_this_frame = 0
+                while accumulator >= 1.0 and ticks_this_frame < 4:
+                    self.session.step_one_second()
+                    accumulator -= 1.0
+                    ticks_this_frame += 1
+                    _, tel = self.session.env.get_state_and_telemetry()
+                    self.tracker.sync(self.session.env, tel, max(0.0, min(0.999, accumulator)))
+            else:
+                dt_sim = 0.0
+
+            self.session.last_telemetry = tel
+            self.tracker.sync(self.session.env, tel, max(0.0, min(0.999, accumulator)))
+            self.tracker.update(dt_sim)
+
+            bar_alpha = min(1.0, dt_sec * 8.0)
+            t_map = tel["t_clear_by_approach"]
+            for app in APPROACH_ORDER:
+                self.disp_app_t[app] += (t_map[app] - self.disp_app_t[app]) * bar_alpha
+
             self.sim_surface.blit(self.background, (0, 0))
+            self.render_bike_boxes_and_auroras(tel)
+            self.render_queues_and_seepage(tel)
+            self.render_signals()
 
-            # Render Bike-Box Seepage Reservoirs
-            self.render_bike_box_reservoirs()
-
-            # Render Traffic Signals with Radial Bloom Halos
-            for i in range(noOfSignals):
-                self.render_glowing_signal(i)
-
-            # Render Vehicles with 3D Drop Shadows & Brake Lights
-            for v in simulation:
-                self.render_vehicle_enhancements(v)
-                if not simulationPaused:
-                    v.move()
-
-            # ---------------------------------------------------------
-            # 2. Scale & Blit Simulation Viewport onto Screen (1060 x 606)
-            # ---------------------------------------------------------
             scaled_sim = pygame.transform.smoothscale(self.sim_surface, (VIEW_W, VIEW_H))
             self.screen.blit(scaled_sim, (0, 0))
-
-            # ---------------------------------------------------------
-            # 3. Render Bottom Analytics & Interactive Ribbon (1060 x 194)
-            # ---------------------------------------------------------
-            self.render_bottom_panel()
-
-            # ---------------------------------------------------------
-            # 4. Render 420px Dark Glassmorphism Research Cockpit (Right)
-            # ---------------------------------------------------------
+            self.render_bottom_panel(tel)
             self.render_sidebar()
 
             pygame.display.flip()
-            clock.tick(60)
+            frames += 1
+            if max_frames is not None and frames >= max_frames:
+                if screenshot_path is not None:
+                    pygame.image.save(self.screen, screenshot_path)
+                pygame.quit()
+                return
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="SeepageRL Unified Interactive Console & Headless Runner")
+    parser.add_argument("--headless", action="store_true", help="Run without Pygame GUI and print metrics")
+    parser.add_argument("--scenario", default="S2_BALANCED", choices=SCENARIO_CYCLE)
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--duration", type=float, default=300.0)
+    args = parser.parse_args()
+
+    session = SimSession(scenario_id=args.scenario, seed=args.seed, sim_duration_sec=args.duration)
+    if args.headless:
+        metrics = session.run_headless()
+        print(
+            f"[HEADLESS] {args.scenario} seed={args.seed} | "
+            f"Throughput={metrics.throughput_veh_per_sec:.3f} veh/s | "
+            f"MeanDelay={metrics.mean_delay_uncensored_sec:.2f}s | "
+            f"W95={metrics.w_95_sec:.1f}s | Wmax={metrics.w_max_sec:.1f}s"
+        )
+        return
+
+    app = SimulationApp(session=session)
+    app.run_loop()
 
 
 if __name__ == "__main__":
-    SimulationApp()
+    main()
+    sys.exit(0)
