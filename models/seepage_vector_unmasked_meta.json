@@ -1,0 +1,40 @@
+{
+  "schema_version": "4.0.0",
+  "architecture": "Seepage-FRAP-EDF",
+  "num_states": 225,
+  "num_modes": 3,
+  "num_actions": 12,
+  "profiles": {
+    "balanced": [
+      0.3,
+      0.5,
+      0.2
+    ],
+    "commuter_priority": [
+      0.7,
+      0.25,
+      0.05
+    ],
+    "freight_priority": [
+      0.05,
+      0.25,
+      0.7
+    ],
+    "emergency_corridor": [
+      0.05,
+      0.1,
+      0.85
+    ]
+  },
+  "training_metadata": {
+    "num_episodes": 2500,
+    "sim_duration_sec": 900.0,
+    "train_seed_range": [
+      100001,
+      101000
+    ],
+    "train_seed_offset": 0,
+    "enable_mask": false,
+    "trained_at": "2026-12-10T10:52:40"
+  }
+}
