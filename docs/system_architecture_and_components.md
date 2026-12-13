@@ -1,7 +1,8 @@
-# System Architecture and Component Specification (`components.md`)
+# System Architecture and Component Specification
 
 **Project Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Architecture Pattern:** 3-Pillar Physics-Informed Vector RL with Exact Counterfactual Introspection  
+**Architecture Pattern:** Unified 1-Second SimCore + 4-Phase `Seepage-FRAP-EDF` Vector RL with Exact Counterfactual Introspection  
+**Version:** 3.0.0
 
 ---
 
@@ -9,46 +10,49 @@
 
 ```
 +---------------------------------------------------------------------------------------+
-|                        PAIRED MULTI-SEED EXPERIMENT RUNNER                            |
-|     Scenarios: S1 (2W Surge), S2 (Balanced Mixed), S3 (Freight), S4 (Regime Shift)    |
-|     CRN Streams: `arrival_rng = Random(seed)` | `agent_rng = Random(seed + 10000)`    |
+|                   PAIRED MULTI-SEED EXPERIMENT & STATS RUNNER                         |
+|                       (run_experiments.py & plot_paper_figures.py)                    |
+|     Scenarios: S1 (2W Surge, V/C~0.62), S2 (Balanced, V/C~0.74), S3 (Freight, ~0.80), |
+|                S4 (Regime Shift, V/C~0.71), S5 (Overload Stress Test, V/C~1.24)       |
+|     CRN: Pre-generated action-independent arrival schedule from arrival_rng(seed)     |
+|     Disjoint Seeds: TRAIN [100001..101000] | VAL [50001..50020] | TEST [1..30]        |
 +-------------------------------------------+-------------------------------------------+
                                             |
                                             v
 +---------------------------------------------------------------------------------------+
-|                     PHYSICAL HETEROGENEOUS TRAFFIC SIMULATOR                          |
-|                                  (simulation.py)                                      |
-|  - Tracks per-approach queues Q_d, vehicle classes, wait times W_d, and red time t_red|
-|  - Executes physical seepage burst + HV startup lag + saturation discharge            |
+|            UNIFIED 1-SECOND TICK SIMULATION CORE (`HeadlessTrafficEnv`)                |
+|             (headless_runner.py — shared directly by Pygame `SimSession`)             |
+|  - Protected 4-phase split phasing (N, E, S, W) + 3s Yellow + 2s All-Red intergreen   |
+|  - Adaptive Early Gap-Out (3-6s, 4-11s, 5-16s) + same-phase flow continuity (no relag)|
+|  - Warm-up cohort isolation (from_eval_cohort) + optional stochastic_jitter testing   |
 +---------------------+-------------------------------------------+---------------------+
-                      | (Q_d, t_red_d, W_d)                       ^ (Executed Action a*)
+                      | (Queues per leg, t_red, wait_by_approach) ^ (Action 0..11)
                       v                                           |
 +-------------------------------------------+                     |
-| PILLAR 1: SEEPAGE DISCHARGE ESTIMATOR     |                     |
+| PILLAR 1: SEEPAGE DISCHARGE & FRAP STATE  |                     |
 |              (rl_state.py)                |                     |
-| - Computes pore-blockage rho_HV           |                     |
-| - Computes red-phase seepage alpha_seep   |                     |
-| - Outputs T_clear(NS), T_clear(EW) in sec |                     |
-| - Quantizes to 6-tuple discrete state s_t |                     |
+| - Per-leg T_clear (burst + HV lag + FIFO) |                     |
+| - 360-state per-leg FRAP tuple (236 used) |                     |
 +---------------------+---------------------+                     |
-                      | (State s_t, T_clear, W_d)                 |
+                      | (Leg states + Global 8-tuple + Telemetry) |
                       v                                           |
 +-------------------------------------------+                     |
 | PILLAR 2: CONSTRAINED VECTOR Q-LEARNER    |---------------------+
 |        (rl_agent.py & reward.py)          |
-| - 4-Profile Vector Q-Bank Q_m(s,a) in R^3 |
-| - Hierarchical Starvation Mask M(s,a)     |
-| - Zero-Retraining C-GPI Action Selection  |
-| - Parallel SMDP Vector Bellman Updates    |
+| - 4-Profile Vector Q-Bank Q_m(ls, mode)   |
+|   (Commuter, Fairness, Freight heads)     |
+| - Predictive Multi-Leg EDF Mask (W_max=60)|
+| - C-GPI + UCB + EdgeLookupController JSON |
 +---------------------+---------------------+
-                      | (Q_m(s,.), M(s,.), w_active, T_clear)
+                      | (Q_m, EDF mask, w_active, T_clear, q_bank)
                       v
 +---------------------------------------------------------------------------------------+
 | PILLAR 3: DETERMINISTIC COUNTERFACTUAL BOUNDARY INTROSPECTOR                          |
 |                         (counterfactual_explainer.py)                                 |
-|  - Solves w^T (Q(s, a_1*) - Q(s, a_2*)) = 0 for exact 3-head percentage attribution   |
-|  - Evaluates instantaneous Profile-Flip Sensitivity across all canonical profiles     |
-|  - Performs 1D State-Lattice Walk + T_clear Inversion for physical truck/wait deltas  |
+|  - Exact signed contributions w_i * dQ_i (sum == scalar_margin >= 0 under C-GPI)      |
+|  - Simplex-constrained minimum L2 weight shift across all rival actions & heads       |
+|  - Leg-State Lattice Walk + Monotone Exact Search for truck/bus/car/bike tipping pts  |
+|  - Separate `tipping_phase` tracking + explicit `decision_source` tag                 |
 +---------------------------------------------------------------------------------------+
 ```
 
@@ -56,41 +60,35 @@
 
 ## 2. Module Responsibilities & File Mapping
 
-| File Path | Pillar | Primary Responsibility |
+| File Path | Pillar / Layer | Primary Responsibility |
 | :--- | :---: | :--- |
-| `rl_state.py` | **Pillar 1** | Implements `SeepageDischargeModel` (`compute_seepage_clear_time`), action-aligned clearance bucketization (`discretize_clear_time`), waiting-time bucketization (`discretize_wait_time`), and `build_seepage_rl_state()`. |
-| `rl_agent.py` | **Pillar 2** | Implements `DecomposedVectorQLearner`, 3-component SMDP vector reward calculation (`compute_smdp_vector_reward`), hierarchical starvation action masking (`compute_starvation_mask`), C-GPI action selection (`select_action`), and parallel multi-profile Bellman backups (`update`). |
-| `counterfactual_explainer.py` | **Pillar 3** | Implements `CounterfactualIntrospector`, solving linear attribution, profile-flip boundaries, Simplex minimum weight-perturbation norms, and physical vehicle/waiting tipping points (`explain_decision`). |
-| `tests/test_three_pillar_core.py` | **Verification** | Automated `pytest` suite verifying two-wheeler conservation across $\alpha_{\text{seep}} \in [0,1]$, monotonic HV lag, zero-retraining profile flips, deadlock-free dual-starvation masking, and exact counterfactual math. |
+| `config.py` | **Core Config** | Single source of truth for physics, `LEG_CLEAR_TIME_CUTOFFS`, `LEG_WAIT_TIME_CUTOFFS`, `APPROACH_ORDER`, `GREEN_MODE_SPECS`, `ACTION_SPACE`, `CANONICAL_PROFILES`, `REWARD_FAIRNESS_BASELINE`, and disjoint seeds. |
+| `reproduce.py` | **CLI Driver** | Unified pipeline entry point (`verify`, `train`, `eval`, `figures`, `demo`, `all`). |
+| `rl_state.py` | **Pillar 1** | Per-approach conservation-preserving `compute_seepage_clear_time()`, FRAP `encode_leg_state()` (`360` states/leg), `build_seepage_rl_state()`, and exact monotone search `find_min_vehicles_to_reach_clear_time()`. |
+| `rl_agent.py` | **Pillar 2** | Orthogonal 3-head `compute_smdp_vector_reward()`, shared pure-Python `_compute_edf_mask_list()`, `compute_starvation_mask()`, `DecomposedVectorQLearner` with C-GPI, UCB exploration, `.npz` + `_meta.json` persistence, and zero-NumPy `EdgeLookupController`. |
+| `reward.py` | **Reward Shim** | Clean wrapper routing SMDP vector reward computation and profile scalarization. |
+| `counterfactual_explainer.py` | **Pillar 3** | `CounterfactualIntrospector`: signed component contributions, Simplex-constrained L2 boundary distance, profile-flip sensitivity, promoted leg-state walk + exact vehicle tipping points, and decision-source tagging. |
+| `headless_runner.py` | **SimCore** | Unified 1-second tick `HeadlessTrafficEnv` with CRN arrival schedules, Early Gap-Out, same-phase continuation flow preservation, warmup cohort isolation, 4-approach logging, and Q-bank trainer. |
+| `simulation.py` | **Frontend UI** | Single-threaded Pygame `SimulationApp` + `SimSession` wrapping `HeadlessTrafficEnv`, with bike + rickshaw seepage rendering, `STARVATION_WAIT_THRESHOLD`-scaled auroras, and `--headless` CLI support. |
+| `run_experiments.py` | **Evaluation** | Matched `2,500`-episode training & 30-seed evaluation (`FIXED`, `WEBSTER`, `QUEUE_ACTUATED`, `M0_COUNT`, `M1_STATIC_PCU`, `M2_SEEPAGE_SCALAR`, `M2_FRAP_SCALAR`, `M3_VECTOR_UNMASKED`, `M4_FULL_PROPOSED`, `DQN_BASELINE`), `VAL_SEEDS` validation, specialists, simplex, jitter robustness, sensitivity, latency, and paired statistics. |
+| `plot_paper_figures.py` | **Visualization** | Generates 300-DPI PNG + vector PDF publication figures (`fig1`–`fig6`). |
+| `tests/test_three_pillar_core.py` | **Verification** | `21`-test `pytest` suite covering invariants, continuation flow, warmup cohort bounds, EDF safety in `EdgeLookupController`, counterfactual margins, persistence, and UI parity. |
 
 ---
 
 ## 3. State-Space, Action-Space, and Memory Footprint Specifications
 
-### 3.1 Discrete State Tuple ($s_t \in \mathcal{S}$)
-$$s_t = \left( b_{T,\text{NS}}, \, b_{T,\text{EW}}, \, \phi_t, \, y_t, \, b_{W,\text{NS}}, \, b_{W,\text{EW}} \right)$$
-* $b_{T,\text{NS}}, b_{T,\text{EW}} \in \{0, 1, 2, 3\}$: Discretized clearance time $T_{\text{clear}}$ buckets with cutoffs $(4.0\text{ s}, 8.5\text{ s}, 13.5\text{ s})$ aligned to $\{5\text{ s}, 10\text{ s}, 15\text{ s}\}$ green durations.
-* $\phi_t \in \{0, 1\}$: Active signal phase ($0 = \text{NS}$, $1 = \text{EW}$).
-* $y_t \in \{0, 1\}$: Yellow transition flag ($0 = \text{Green}$, $1 = \text{Yellow}$).
-* $b_{W,\text{NS}}, b_{W,\text{EW}} \in \{0, 1, 2\}$: Discretized maximum waiting time buckets with cutoffs $(15.0\text{ s}, 40.0\text{ s})$.
-* **Cardinality:** $|\mathcal{S}| = 4 \times 4 \times 2 \times 2 \times 3 \times 3 = 576$ states.
+### 3.1 Phase-Invariant Per-Leg FRAP State ($s_{t,d} \in \mathcal{S}_{\text{leg}}$)
+Each leg $d \in \{\text{North}, \text{East}, \text{South}, \text{West}\}$ is queried identically via a 5-tuple:
+$$s_{t,d} = \left( \text{is\_curr}_d, \, b_{T,d}, \, b_{W,d}, \, \text{dom}_d, \, \text{rel\_p}_d \right)$$
+* $\text{is\_curr}_d \in \{0, 1\}$: Whether leg $d$ currently holds signal priority (switching incurs `3s` Yellow + `2s` All-Red intergreen).
+* $b_{T,d} \in \{0, 1, 2, 3, 4\}$: Per-leg clearance time discretized at `LEG_CLEAR_TIME_CUTOFFS = (0.0, 2.5, 5.0, 10.0)`.
+* $b_{W,d} \in \{0, 1, 2, 3\}$: Per-leg max wait discretized at `LEG_WAIT_TIME_CUTOFFS = (15.0, 30.0, 45.0)` aligned to `W_max = 60.0s`.
+* $\text{dom}_d \in \{0, 1, 2\}$: Dominant class mix (`0`: mixed/car, `1`: $\ge 45\%$ bikes, `2`: HV share $\ge 25\%$ or $\ge 2$ HVs).
+* $\text{rel\_p}_d \in \{0, 1, 2\}$: Relative PCU queue rank across the intersection (`0`: $<0.5 \times \max$, `1`: $\ge 0.5 \times \max$, `2`: $\approx \max$).
+* **Cardinality:** $|\mathcal{S}_{\text{leg}}| = 2 \times 5 \times 4 \times 3 \times 3 = 360$ theoretical leg keys (`236` populated in `models/seepage_vector_qbank.npz`, `57.5 KB` total; edge JSON `models/seepage_edge_policy.json` occupies `39.1 KB`).
 
 ### 3.2 Action Space ($\mathcal{A}$)
-* $|\mathcal{A}| = 6$ discrete phase-duration macro-actions:
-  * `0`: $(\text{NS}, 5\text{ s})$, `1`: $(\text{NS}, 10\text{ s})$, `2`: $(\text{NS}, 15\text{ s})$
-  * `3`: $(\text{EW}, 5\text{ s})$, `4`: $(\text{EW}, 10\text{ s})$, `5`: $(\text{EW}, 15\text{ s})$
-
-### 3.3 Vector Q-Bank Memory Footprint
-* $M = 4$ profiles $\times 576$ states $\times 6$ actions $\times 3$ reward heads $= 41,472$ `float64` values ($\approx 331.8\text{ KB}$ total memory), enabling sub-millisecond inference on embedded edge controllers (e.g., Raspberry Pi / ARM Cortex).
-
----
-
-## 4. Ablation Matrix for Experimental Validation
-
-| Model ID | Demand / State Representation | Value Function & Policy | Fairness Mechanism | Role in Paper |
-| :--- | :--- | :--- | :--- | :--- |
-| **`M0_COUNT`** | Raw vehicle count $N_d$ | Scalar $Q(s,a)$ | External heuristic override | Legacy baseline in repo |
-| **`M1_STATIC_PCU`** | Linear static PCU sum | Scalar $Q(s,a)$ | External heuristic override | Standard heterogeneous RL baseline |
-| **`M2_SEEPAGE_SCALAR`** | Physics-informed $T_{\text{clear}}(d)$ | Scalar $Q(s,a)$ | External heuristic override | Isolates Pillar 1 ($T_{\text{clear}}$ gain) |
-| **`M3_VECTOR_UNMASKED`** | Physics-informed $T_{\text{clear}}(d)$ | 4-Profile Vector $\mathbf{Q}_m(s,a)$ + C-GPI | Soft reward penalty only | Isolates Pillar 2 (zero-retraining shift) |
-| **`M4_FULL_PROPOSED`** | Physics-informed $T_{\text{clear}}(d)$ | 4-Profile Vector $\mathbf{Q}_m(s,a)$ + C-GPI | Internal Mask $\mathcal{M}(s,a)$ + EQPI | **Full Proposed System (Pillars 1+2+3)** |
+* $|\mathcal{A}| = 12$ protected single-approach adaptive macro-actions (`4` approaches $\times$ `3` Early Gap-Out modes):
+  * Modes per leg: `0`: Quick (`3-6s`), `1`: Standard (`4-11s`), `2`: Flush (`5-16s`)
+  * `0..2`: `North`, `3..5`: `East`, `6..8`: `South`, `9..11`: `West`.

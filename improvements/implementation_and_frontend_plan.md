@@ -2,6 +2,7 @@
 
 **Project:** SeepageRL — Zero-Retraining Multi-Objective Traffic Signal Control for Heterogeneous Seepage Traffic  
 **Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
+**Status:** Executed & Superseded by `v3.0.0` (`Seepage-FRAP-EDF` 4-Phase Unified Console, Dec 13, 2026)  
 **Target Goal:** Top-Tier Research Publication (IEEE T-ITS / TR-C / IEEE ITSC) & Production-Grade Live Demonstrator
 
 ---
@@ -37,9 +38,10 @@ The current UI consists of simple text blits placed directly over the roadway in
 
 ### 2.1 Screen Architecture & Spatial Layout
 
-We will expand the window from `1400x800` to **`1720x860`**:
-- **Main Simulation Canvas (Left, 1320x860):** Scaled and centered view of the intersection, roadways, traffic lights, and vehicles.
-- **Unified Telemetry & XAI Dashboard (Right, 400x860):** A dark-themed cockpit panel (`#1e1e24`) divided into four modular widgets:
+The unified interactive console runs a **`1480x800` layout** (`VIEW_W=1060`, `VIEW_H=606`, `BOTTOM_H=194`, `SIDEBAR_W=420`):
+- **Main Simulation Canvas (Top-Left, 1060x606):** Uniform-scaled view of the 1400x800 intersection, roadways, traffic lights, wait auroras, and seepage bike boxes.
+- **Bottom Analytics & Operator Ribbon (Bottom-Left, 1060x194):** Live per-class NS/EW queue breakdown, throughput sparkline, and clickable operator buttons.
+- **Unified Telemetry & XAI Dashboard (Right, 420x800):** Dark-themed cockpit panel divided into 5 modular cards:
   1. **System & Controller Status Card**
   2. **Live Seepage & Queue Physics Telemetry**
   3. **Explainable AI (EQPI) Decision & Tipping-Point Inspector**
@@ -76,7 +78,7 @@ We will expand the window from `1400x800` to **`1720x860`**:
 
 1. **Two-Wheeler Seepage Reservoir ("Bike Box"):**
    - Draw a subtle translucent green/yellow demarcation box right before the stop-line on each approach.
-   - When motorcycles filter forward during a red signal, they enter this reservoir, visually demonstrating why the high-density burst discharge ($S_{\text{burst}} = 2.4\text{ veh/s}$) occurs.
+   - When motorcycles filter forward during a red signal, they enter this reservoir, visually demonstrating why the high-density burst discharge ($S_{\text{burst}} = 3.60\text{ veh/s}$) occurs.
 2. **Dynamic Waiting-Time Auroras:**
    - Draw a subtle color-coded indicator line along the road border:
      - Green: $W_d < 20\text{ s}$
@@ -114,18 +116,18 @@ We will expand the window from `1400x800` to **`1720x860`**:
 | **`M`** | Toggle Controller: **RL (C-GPI)** $\leftrightarrow$ **Fixed Baseline** | Status badge changes; Q-value attribution disables/enables |
 | **`S`** | Toggle **Starvation Action Mask** $\mathcal{M}(s,a)$ ON/OFF | Mask warning banner toggles; shows impact of unconstrained RL |
 | **`Space`** | **Pause / Resume** simulation | Simulation halts; allows inspecting current Q-values and queues |
-| **`+` / `-`** | **Speed Up / Slow Down** visual simulation ($0.5\times$, $1\times$, $2\times$, $5\times$) | Frame rate multiplier displayed in header |
+| **`+` / `-`** | **Speed Up / Slow Down** visual simulation ($0.5\times$, $1\times$, $2\times$, $4\times$) | Frame rate multiplier displayed in header |
 | **`B`** | **Inject Heavy Vehicle Surge** (spawn 5 trucks/buses on EW) | Test real-time adaptation and $T_{\text{clear}}$ lag reaction |
-| **`T`** | **Inject Two-Wheeler Surge** (spawn 15 bikes on NS) | Test red-time seepage burst handling |
+| **`T`** | **Inject Two-Wheeler Surge** (spawn 12 bikes on NS) | Test red-time seepage burst handling |
 
 ---
 
 ## Part 3: Architecture & Module Organization
 
-To ensure modularity and clean separation of concerns, the repository will be structured as follows:
+To ensure modularity and clean separation of concerns, the repository is structured under `c:\Users\satya\Desktop\adaptive-traffic-signal\`:
 
 ```
-c:\Users\satya\Desktop\traffic_rl\
+c:\Users\satya\Desktop\adaptive-traffic-signal\
 │
 ├── config.py                 # Unified configuration (Simplex weights, physics constants, cutoffs)
 ├── rl_state.py               # Pillar 1: Seepage queue discharge & 6-tuple state encoding
@@ -288,9 +290,9 @@ flowchart TD
 
 ---
 
-## Summary of Deliverables Upon Completion
+## Summary of Deliverables Upon Completion (`v3.0.0` Verified)
 
-1. **Integrated 3-Pillar Codebase:** Pure Python/NumPy, CPU-executable, fully passing invariant unit tests.
-2. **Modern Interactive GUI:** 1720x860 widescreen dashboard with real-time XAI explainability and hotkey controls.
-3. **Headless Benchmark Engine:** Capable of running 200 simulation episodes in under 2 minutes.
-4. **Publication-Ready Figures & Dataset:** Complete experimental validation establishing superior delay, throughput, fairness, and zero-retraining adaptation.
+1. **Integrated 3-Pillar `Seepage-FRAP-EDF` Codebase:** Protected 4-phase split phasing + Early Gap-Out in pure Python/NumPy, passing all `21` automated verification tests (`ruff` + `pytest`).
+2. **Modern Interactive GUI:** `1480x800` widescreen dashboard wrapping `HeadlessTrafficEnv` directly (`SimSession`) with bike/rickshaw seepage, threshold wait auroras, real-time EQPI explainability, and hotkey controls.
+3. **Headless Benchmark Engine:** Paired 30-seed CRN evaluation across `1,500` runs (`10` controllers $\times$ `5` scenarios), disjoint `VAL_SEEDS` checks, and stochastic discharge jitter stress tests.
+4. **Publication-Ready Figures & Artifacts:** Vector PDF + 300-DPI PNG figures (`fig1`–`fig6`), compressed `.npz` vector Q-bank (`57.5 KB`), and zero-NumPy `seepage_edge_policy.json` (`39.1 KB`).

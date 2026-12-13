@@ -1,115 +1,108 @@
 # SeepageRL: Physics-Informed Zero-Retraining Multi-Objective Traffic Signal Control with Exact Counterfactual Auditability
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Verification Suite](https://img.shields.io/badge/pytest-5%20passed-brightgreen.svg)](tests/test_three_pillar_core.py)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Verification Suite](https://img.shields.io/badge/pytest-21%20passed-brightgreen.svg)](tests/test_three_pillar_core.py)
 
-**Target Publication:** IEEE Transactions on Intelligent Transportation Systems (T-ITS) / Transportation Research Part C / IEEE ITSC  
-**Architecture:** 3-Pillar Heterogeneous Traffic Control (Physics Seepage Model + Vector Q-Learning with C-GPI + Deterministic Counterfactual Introspection)
+**Target Publication:** IEEE ITSC / IEEE Transactions on Intelligent Transportation Systems (T-ITS) / Transportation Research Part C  
+**Architecture:** Unified 1-Second SimCore + MUTCD/IRC:93 4-Phase Split Phasing with Adaptive Early Gap-Out + 3-Pillar Heterogeneous Traffic Control (`Seepage-FRAP-EDF` + Constrained Vector Q-Learning with C-GPI + Exact Counterfactual Introspection)
 
 ---
 
 ## 1. Overview & Research Highlights
 
-Standard reinforcement learning (RL) traffic controllers make two invalid assumptions when applied to heterogeneous, non-lane-disciplined traffic (e.g., South Asian and Indian cities):
-1. **The Linear Discharge Fallacy:** Two-wheelers filter laterally to the stop-line during red phases (**seepage**) discharging in a high-density burst ($S_{\text{burst}} = 3.6\text{ veh/s}$), while heavy vehicles block lateral channels and introduce startup lag ($\tau_{\text{lag}}$). Treating vehicles as static PCU counts severely degrades performance.
-2. **Retraining Lock-In:** Traditional scalar RL models require complete retraining when operational priorities change (e.g., morning commuter rush $\to$ industrial freight logistics).
+Standard reinforcement learning (RL) traffic controllers make two structural mistakes in heterogeneous, non-lane-disciplined urban traffic:
+1. **The Linear Discharge Fallacy:** Two-wheelers (`bike`, `rickshaw`) filter laterally to the stop-line during red phases (**seepage**) and discharge in a high-density burst ($S_{\text{burst}} = 3.60\text{ veh/s}$), whereas heavy vehicles (`bus`, `truck`) block lateral channels ($\rho_{\text{HV}}$) and induce startup inertia lag ($\tau_{\text{lag}}$). Meanwhile, real-world safety against permissive turning conflicts requires single-approach protected green phasing (`North` $\to$ `East` $\to$ `South` $\to$ `West` selectable dynamically on demand) with `3s` Yellow + `2s` All-Red intergreen transitions.
+2. **Retraining Lock-In & Opaque Decisions:** Scalar RL models require retraining when operational priorities shift and cannot provide exact, verifiable decision boundaries or physical tipping points.
 
-**SeepageRL solves these issues through a unified 3-Pillar Architecture:**
-- **Pillar 1 (Seepage Discharge Physics):** Derives continuous clearance time $T_{\text{clear}}(d)$ using a 3-stage discharge equation (Burst + HV Startup Lag + Main Platoon Saturation Flow) while strictly conserving vehicles across all seepage rates.
-- **Pillar 2 (Constrained Vector Q-Learning with C-GPI):** Maintains a multi-profile vector Q-bank across 4 canonical profiles (`balanced`, `commuter_priority`, `freight_priority`, `emergency_corridor`). Uses Constrained Generalized Policy Improvement (C-GPI) to switch operational profiles in $<0.2\text{ ms}$ with **zero retraining**, guarded by a Hierarchical Starvation Action Mask $\mathcal{M}(s,a)$.
-- **Pillar 3 (Deterministic Counterfactual Auditability - EQPI):** Analytically solves the decision boundary $\mathbf{w}^\top (\mathbf{Q}(s, a_1^*) - \mathbf{Q}(s, a_2^*)) = 0$ to output exact component attribution (Throughput / Delay / Priority) and physical sensor tipping points (e.g., *"+2 Trucks on EW flips signal"*).
+**SeepageRL addresses both via a unified 3-Pillar `Seepage-FRAP-EDF` Architecture on a single 1-second simulation core:**
+- **Pillar 1 (`rl_state.py`):** Per-approach 3-stage seepage clearance time $T_{\text{clear}}$ strictly conserving two-wheelers across all seepage rates, encoded via a **FRAP-style phase-invariant per-leg representation** `(is_curr, b_t, b_w, dom, rel_p)` (`360` theoretical states per approach; `236` reachable leg keys stored across all `4` approaches) and `12` adaptive single-approach macro-actions (`3-6s`, `4-11s`, `5-16s` with real-time Early Gap-Out).
+- **Pillar 2 (`rl_agent.py`):** 4-profile reward-decomposed Vector Q-Bank over orthogonal heads (`Commuter Clearance`, `Fairness/Delay`, `Heavy Freight`), Constrained Generalized Policy Improvement (C-GPI) for **zero-retraining profile switching in `0.00038 ms`**, and a **Predictive Multi-Leg Earliest-Deadline-First (EDF) Starvation Mask** $\mathcal{M}(s,a)$ anchored to target starvation envelope $W_{\max} = 60.0\text{ s}$ (`10.0s` look-ahead margin).
+- **Pillar 3 (`counterfactual_explainer.py`):** Exact signed component contributions ($\sum_i w_i \Delta Q_i = \Delta Q$), Simplex-constrained KKT minimum L2 weight shifts, 1D leg-state lattice walk, and monotone-searched integer vehicle tipping points (`0.467 ms` per decision, `100.0%` bucket-transition fidelity across `200` audited states).
 
 ---
 
-## 2. Interactive Simulation & Research Cockpit
+## 2. Empirical Results (30 Disjoint Test Seeds, Paired CRN)
 
-The interactive simulator runs a **widescreen 1800 × 800 layout** with a dedicated 400px live telemetry cockpit:
+Evaluated across `1,500` paired CRN runs (`10` controllers $\times$ `5` scenarios $\times$ `30` disjoint test seeds `1..30`, `1,800s` episodes with `300s` warm-up excluded and non-eval warmup cohort isolation), with all learned baselines (`M0`, `M1`, `M2_SEEPAGE_SCALAR`, `M2_FRAP_SCALAR`, `M3_VECTOR_UNMASKED`, `M4_FULL_PROPOSED`, `DQN_BASELINE`, and Specialists) trained for matched **`2,500` episodes** strictly on disjoint `TRAIN_SEEDS 100001..101000`:
+
+| Scenario (Target $V/C$) | `FIXED` Delay | `WEBSTER` Delay | `QUEUE_ACT` Delay | `M2_FRAP` Delay | `M3_UNMASK` Delay ($W_{\max}$) | `DQN_EDF` Delay | **`M4_PROPOSED` Delay ($W_{\max}$)** | `M4` Starved |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`S1_2W_SURGE`** (~0.62) | 31.07s | 29.92s | 19.62s | 20.35s | 19.74s (86.8s) | 18.76s | **19.31s** (61.0s) | **0.0005** |
+| **`S2_BALANCED`** (~0.74) | 52.93s | 37.53s | 23.13s | 23.64s | 23.14s (97.0s) | 21.62s | **22.77s** (66.5s) | **0.0052** |
+| **`S3_FREIGHT`** (~0.80) | 134.48s | 48.00s | 26.65s | 26.28s | 29.71s (134.3s) | 24.26s | **26.36s** (78.4s) | **0.0289** |
+| **`S4_REGIME_SHIFT`** (~0.71) | 46.50s | 38.95s | 22.15s | 22.54s | 23.70s (121.0s) | 20.70s | **21.99s** (71.4s) | **0.0123** |
+| **`S5_OVERLOAD`** (~1.24) | 501.44s | 261.01s | 329.78s | 401.88s | 337.52s (804.7s) | 335.46s | **336.76s** (655.0s) | 0.9602 |
+
+- **Statistical Significance & Trade-off:** `M4_FULL_PROPOSED` cuts mean delay by `37.9%–80.4%` vs `FIXED` and `35.5%–45.1%` vs `WEBSTER` across `S1..S4` ($p_{\text{Holm}} = 0.0$), outperforms `M0_COUNT` (`21.60s–33.31s`), `M1_STATIC_PCU` (`20.92s–34.35s`), and `M2_SEEPAGE_SCALAR` (`23.58s–42.72s`) ($p_{\text{Holm}} \le 3.3\times 10^{-5}$), and significantly lowers $W_{\max}$ and starved share vs both `M3_VECTOR_UNMASKED` ($p_{\text{Holm}} = 0.0$) and `QUEUE_ACTUATED` ($p_{\text{Holm}} \le 0.0073$). Against a continuous `18`-feature Adam `DQN_BASELINE` equipped with the same EDF mask, neural `DQN_BASELINE` attains `0.55s–2.10s` lower undersaturated delay, whereas `M4_FULL_PROPOSED` retains zero-retraining C-GPI weight switching, deterministic auditability, and pure-Python JSON deployment (`models/seepage_edge_policy.json`, `39.1 KB`).
+- **Disjoint Validation, Jitter Robustness & Counterfactual Fidelity:** Validated across `20` disjoint `VAL_SEEDS` (`50001..50020`, `experiments/validation_check.json`: `S1=20.03s`, `S2=23.59s`, `S3=26.89s`, `S4=21.86s`), resilient to unobserved per-cycle stochastic discharge jitter (`+15%` jitter: `22.92s`, `+25%` jitter: `23.18s` vs `22.81s` nominal), and verified at `100.0%` bucket-transition fidelity across `200` audited states (`experiments/counterfactual_fidelity.json`).
+
+---
+
+## 3. Interactive Console & Unified CLI (`reproduce.py` / `simulation.py`)
+
+The Pygame console (`simulation.py`) wraps `HeadlessTrafficEnv` directly via `SimSession` in a single-threaded `1480 × 800` layout (`1060 × 606` viewport + `194px` bottom ribbon + `420px` telemetry cockpit):
 
 ```bash
-python simulation.py
+pip install -r requirements.txt
+python reproduce.py demo
+# Or headless CLI / full pipeline stages:
+python reproduce.py demo --headless
+python reproduce.py verify
+python reproduce.py eval
+python reproduce.py figures
 ```
 
-### Visual Enhancements
-- **Stop-Line Bike Boxes:** Highlights lateral seepage reservoirs where motorcycles aggregate during red phases.
-- **Pillar 1 Gauge Card:** Real-time $T_{\text{clear}}$, $\alpha_{\text{seep}}$ (%), and Heavy Vehicle Pore-Blockage $\rho_{\text{HV}}$ (%).
-- **Pillar 3 XAI Card:** Decision margin $\Delta Q$, tripartite attribution stacked bar, and physical tipping-point sensor readouts.
-- **Approach Wait Auroras:** Color-coded warning borders approaching the starvation threshold ($W_{\max} = 45\text{ s}$).
+### Visual Enhancements & Hotkeys
+- **Stop-Line Bike Boxes & Visual Seepage:** Displays front-filtered motorcycles (`alpha_seep`) and auto-rickshaws (`0.5 * alpha_seep`) inside stop-line seepage reservoirs.
+- **Approach Wait Auroras:** Color-coded warning borders scaled to `STARVATION_WAIT_THRESHOLD = 60.0s` (`<20s` green, `20–40s` amber, `>=40s` pulsing red).
+- **Live Signal Countdowns, Gap-Out Progress & Attribution:** Real-time countdown badges, smooth green progress bar (`MAX_GREEN_DURATION = 16.0s`), class badges, signed EQPI attribution bar, and live throughput sparkline.
 
-### Real-Time Interactive Hotkeys
 | Key | Function | Description |
 | :---: | :--- | :--- |
-| **`1`** | **Balanced Profile** | Switches to equal throughput and delay fairness $\mathbf{w} = (0.40, 0.40, 0.20)$ |
-| **`2`** | **Commuter Priority** | Prioritizes passenger cars & motorcycles $\mathbf{w} = (0.55, 0.35, 0.10)$ |
-| **`3`** | **Freight Priority** | Prioritizes heavy trucks & buses $\mathbf{w} = (0.20, 0.25, 0.55)$ |
-| **`4`** | **Emergency Corridor** | Maximum priority preemption $\mathbf{w} = (0.10, 0.15, 0.75)$ |
-| **`M`** | **Toggle Controller** | Seamlessly toggle between **RL (C-GPI)** and **Fixed-Timer Baseline** |
-| **`S`** | **Toggle Starvation Mask** | Enables/disables hard constraint mask $\mathcal{M}(s,a)$ live |
-| **`Space`** | **Pause / Resume** | Halts simulation to inspect active Q-values and queues |
-| **`+` / `-`** | **Playback Speed** | Adjusts speed: $0.5\times$, $1\times$, $2\times$, $4\times$ |
-| **`B`** | **Inject Truck Wave** | Spawns a surge of 5 heavy trucks/buses on East-West corridor |
-| **`T`** | **Inject 2W Swarm** | Spawns a swarm of 12 motorcycles on North-South corridor |
+| **`1` – `4`** | **Switch Profile** | Instant zero-retraining switch (`balanced`, `commuter_priority`, `freight_priority`, `emergency_corridor`) |
+| **`M`** | **Toggle Controller** | Toggle between **RL (C-GPI)** and **Fixed-Timer Baseline** |
+| **`S`** | **Toggle Starvation Mask** | Enable/disable Predictive EDF Starvation Mask $\mathcal{M}(s,a)$ |
+| **`N`** | **Cycle Scenario** | Switch live between `S1_2W_SURGE` $\to$ `S4_REGIME_SHIFT` |
+| **`Space`** | **Pause / Resume** | Halt simulation to inspect Q-values, margins, and tipping points |
+| **`+` / `-`** | **Playback Speed** | Adjust visual playback rate ($0.5\times$, $1\times$, $2\times$, $4\times$) |
+| **`B` / `T`** | **Inject Surges** | Spawn 5 heavy trucks/buses on EW (`B`) or 12 motorcycles on NS (`T`) |
+| **`P`** | **Screenshot** | Save dashboard snapshot to `images/dashboard_screenshot.png` |
 
 ---
 
-## 3. High-Speed Headless Benchmarking & Experimentation
+## 4. Reproducing Verification, Benchmarks & Figures
 
-The codebase includes a decoupled discrete-event simulation engine (`headless_runner.py`) running at **$>250$ simulation episodes per second** with Common Random Numbers (CRN) for 100% reproducible scientific evaluation.
-
-### Train Vector Q-Bank (1,000 Episodes)
 ```bash
-python -c "from headless_runner import train_seepage_vector_agent; train_seepage_vector_agent(num_episodes=1000)"
-```
+# 1. Lint & run full 21-test invariant, physics, EDF mask & UI parity suite
+ruff check .
+pytest -v
 
-### Run 200 Paired Ablation Benchmark (5 Models × 4 Scenarios × 10 Seeds)
-```bash
+# 2. Train all agents on disjoint TRAIN_SEEDS & run 1,500-run paired CRN benchmark + stats + validation + robustness
 python run_experiments.py
-```
-Outputs complete CSV logs with uncensored vehicle delays, 95th-percentile waiting time $W_{95}$, throughput, and starvation violations to `experiments/benchmark_results.csv`.
 
-### Generate Publication Vector Figures
-```bash
+# 3. Generate 300-DPI PNG + vector PDF figures in images/paper_figures/
 python plot_paper_figures.py
 ```
-Generates IEEE publication-formatted figures in `images/paper_figures/`:
-- `fig1_seepage_discharge_physics.png`: Verification of two-wheeler seepage acceleration and HV blockage suppression.
-- `fig2_ablation_mean_delay.png`: Comparative delay reductions across Models M0–M4 and Scenarios S1–S4.
-- `fig3_fairness_cdf_starvation.png`: Empirical CDF of maximum waiting time proving the hard $W_{\max} = 45\text{ s}$ bound.
-
----
-
-## 4. Verification Test Suite
-
-Run the automated mathematical invariant test suite:
-```bash
-python -m pytest tests/test_three_pillar_core.py -v
-```
-
-**Checked Invariants:**
-- `test_vehicle_conservation_and_seepage_acceleration`: Validates vehicle conservation and strict delay reduction under front-seepage burst.
-- `test_heavy_vehicle_pore_blockage_and_startup_lag`: Validates non-linear heavy-vehicle startup inertia and lateral pore blockage.
-- `test_zero_retraining_profile_switch_flips_optimal_action`: Validates C-GPI instant action switching in $<0.2\text{ ms}$.
-- `test_dual_starvation_mask_never_deadlocks`: Proves deadlock-free operation when both approaches exceed $W_{\max}$.
-- `test_counterfactual_attribution_and_physical_tipping_point`: Verifies exact $100\%$ component attribution and integer vehicle tipping points.
 
 ---
 
 ## 5. Repository Structure
 
 ```
-├── config.py                 # Central configurations, Simplex weights, seepage constants
-├── rl_state.py               # Pillar 1: Seepage queue discharge & state encoding
-├── rl_agent.py               # Pillar 2: DecomposedVectorQLearner + C-GPI + Starvation Mask
-├── counterfactual_explainer.py # Pillar 3: Deterministic counterfactual boundary introspector
-├── reward.py                 # Duration-normalized SMDP vector reward functions
-├── simulation.py             # 1800x800 interactive UI with live research telemetry cockpit
-├── headless_runner.py        # High-speed headless simulation engine with dual-RNG CRN
-├── run_experiments.py        # Paired ablation benchmark runner (200 runs to CSV)
-├── plot_paper_figures.py     # Publication figure generator
+├── config.py                     # Single source of truth: physics, cutoffs, 4-phase action specs, V/C scenarios, disjoint seeds
+├── reproduce.py                  # Unified CLI entry point (verify | train | eval | figures | demo | all)
+├── rl_state.py                   # Pillar 1: Per-approach T_clear, 360-state FRAP encoder, exact tipping search
+├── rl_agent.py                   # Pillar 2: Orthogonal vector reward, EDF look-ahead mask, C-GPI, EdgeLookupController, safe .npz I/O
+├── counterfactual_explainer.py   # Pillar 3: Signed attribution, simplex KKT distance, leg lattice tipping points
+├── reward.py                     # SMDP vector reward & scalarization wrapper
+├── headless_runner.py            # Unified 1-second SimCore (CRN arrival schedule, Early Gap-Out, cohort isolation) & trainer
+├── simulation.py                 # Single-threaded 1480x800 Pygame console + headless CLI wrapping SimCore
+├── run_experiments.py            # 10-model benchmark, Holm-Bonferroni stats, validation, simplex, sensitivity & latency suite
+├── plot_paper_figures.py         # Generates PNG + vector PDF figures (fig1–fig6)
 ├── tests/
-│   └── test_three_pillar_core.py # Comprehensive pytest verification suite
-├── experiments/
-│   └── benchmark_results.csv # Empirical experimental results
-└── images/
-    └── paper_figures/        # Generated IEEE research figures
+│   └── test_three_pillar_core.py # 21 pytest invariant, CRN, continuation-flow, EDF safety, counterfactual & UI parity tests
+├── experiments/                  # Paired CSVs, Holm-Bonferroni stats, validation JSON, convergence, robustness & sensitivity outputs
+├── models/                       # Trained .npz + _meta.json Q-banks and edge JSON policy
+└── docs/                         # PRD, architecture specs, ADRs, function contracts, manuscript & reproduction guide
 ```

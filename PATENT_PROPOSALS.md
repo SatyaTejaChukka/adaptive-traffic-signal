@@ -1,12 +1,10 @@
 # Novel Invention Disclosures for Patent Filing
-**Project**: Reinforcement Learning-based Traffic Signal Optimization for Heterogeneous Indian Traffic  
-**Date**: July 21, 2026  
-**Status**: CONFIDENTIAL — DO NOT PUBLISH BEFORE PATENT FILING
+**Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
+**Updated:** December 13, 2026 (v3.0.0 `Seepage-FRAP-EDF` 4-Phase Architecture Alignment)  
+**Status:** CONFIDENTIAL — DO NOT PUBLISH BEFORE PATENT FILING
 
 > [!CAUTION]
-> This document is a **confidential invention disclosure**. Do NOT publish, share publicly, 
-> or commit to a public repository before a patent application is filed. Any public disclosure 
-> before filing will destroy novelty and make these inventions un-patentable.
+> This document is a **confidential invention disclosure**. Review repository visibility before sharing publicly or filing a patent application. Any public disclosure before filing can affect novelty depending on jurisdiction.
 
 ---
 
@@ -318,28 +316,20 @@ A high confidence (> 0.3) indicates the agent has a strong preference. A low con
 
 ---
 
-## Implementation Status in Current Codebase
+## Implementation Status in Current Codebase (v3.0.0 `Seepage-FRAP-EDF`)
 
-The following table maps each invention to its current implementation status in the project files:
+The current codebase implements the **4-Phase `Seepage-FRAP-EDF` 3-Pillar Architecture** (replacing the initial v1 CSFS draft and v2.1.0 2-phase prototype):
 
-| Invention | Status | Key Files |
+| Pillar / Invention | Status | Key Modules |
 |---|---|---|
-| **Invention 1 (SFWRL)** | ✅ **Already implemented** | [config.py](file:///c:/Users/satya/Desktop/traffic_rl/config.py) (weights), [simulation.py](file:///c:/Users/satya/Desktop/traffic_rl/simulation.py#L326-L342) (`get_vehicle_weight`, `get_direction_weighted_demands`) |
-| **Invention 2 (RSTP)** | ✅ **Already implemented** | [config.py](file:///c:/Users/satya/Desktop/traffic_rl/config.py#L22-L67) (profile definitions), [simulation.py](file:///c:/Users/satya/Desktop/traffic_rl/simulation.py#L761-L787) (dashboard display) |
-| **Invention 3 (ASG-WDE)** | ✅ **Already implemented** | [simulation.py](file:///c:/Users/satya/Desktop/traffic_rl/simulation.py#L385-L396) (`choose_most_starved_phase`), [simulation.py](file:///c:/Users/satya/Desktop/traffic_rl/simulation.py#L445-L452) (`update_waiting_times`), [simulation.py](file:///c:/Users/satya/Desktop/traffic_rl/simulation.py#L492-L500) (override in `get_control_decision`) |
-| **Invention 4 (EQPI)** | ⚠️ **Partially implemented** | [simulation.py](file:///c:/Users/satya/Desktop/traffic_rl/simulation.py#L526-L531) (decision details string), [simulation.py](file:///c:/Users/satya/Desktop/traffic_rl/simulation.py#L786-L797) (dashboard rendering). **Missing**: Q-value display, confidence metric, decision source classification tag. |
-
-> [!IMPORTANT]
-> Inventions 1–3 are already working in your codebase. Invention 4 needs enhancement to add
-> Q-value introspection and confidence metrics. This makes your project ready for a patent 
-> filing with working prototype evidence.
+| **Pillar 1 (Per-Leg Seepage Discharge $T_{\text{clear}}$ & FRAP Leg State)** | Implemented | [`config.py`](config.py), [`rl_state.py`](rl_state.py) (`compute_seepage_clear_time`, `encode_leg_state`, `build_seepage_rl_state`, `find_min_vehicles_to_reach_clear_time`) |
+| **Pillar 2 (Constrained Vector Q-Learning, C-GPI, EDF Mask & Edge JSON)** | Implemented | [`rl_agent.py`](rl_agent.py) (`DecomposedVectorQLearner`, `compute_smdp_vector_reward`, `compute_starvation_mask`, `EdgeLookupController`), [`reward.py`](reward.py) |
+| **Pillar 3 (Exact Counterfactual Boundary Introspection - EQPI)** | Implemented | [`counterfactual_explainer.py`](counterfactual_explainer.py) (`CounterfactualIntrospector`, `_project_to_simplex_boundary`, `explain_decision`), [`simulation.py`](simulation.py) |
 
 ---
 
 ## Next Steps for Patent Filing
 
-1. **Do NOT publish this code publicly** until a provisional patent application is filed.
-2. **Consult a patent attorney** to review these claims against the specific jurisdictions you wish to file in (India, US, etc.).
-3. **Enhance Invention 4** (Explainable Q-Table) with Q-value display and confidence metrics — I can implement this for you.
-4. **Prepare drawings/figures** for the patent application showing the system architecture, state flow diagrams, and dashboard screenshots.
-5. **File a provisional patent application** to establish a priority date, then you have 12 months to file a full application.
+1. **Consult a patent attorney** regarding repository visibility and jurisdiction-specific grace periods before filing.
+2. **Update claims** to reflect the v3.0.0 `Seepage-FRAP-EDF` 3-pillar novelty (4-phase protected split phasing with Early Gap-Out, phase-invariant FRAP leg encoding of 3-stage seepage clearance $T_{\text{clear}}$, multi-profile C-GPI with predictive multi-leg EDF masking, and exact simplex/leg-lattice counterfactual tipping points).
+3. **Include empirical figures** from `images/paper_figures/` (`fig1`–`fig6`) and dashboard screenshots (`images/dashboard_screenshot.png`) as prototype evidence.

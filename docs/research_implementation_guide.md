@@ -1,38 +1,57 @@
-# Research Implementation Guide (`README.md`)
+# Research Reproduction & Development Guide
 
-This package contains the complete specification and ready-to-run Python implementation for the 3-pillar research paper upgrade of `SatyaTejaChukka/adaptive-traffic-signal`:
-
-> **"Zero-Retraining Multi-Objective Traffic Signal Control for Heterogeneous Seepage Traffic via Reward-Decomposed Q-Learning and Counterfactual Action Masking"**
+This guide documents how to run tests, train agents, execute paired statistical benchmarks, generate publication figures, and launch the unified simulator for `SatyaTejaChukka/adaptive-traffic-signal`.
 
 ---
 
-## 1. Included Files in This Workspace
-
-### Planning & Architecture Specifications
-1. **`prd.md`:** Governing equations for Pillar 1 ($T_{\text{clear}}$ Seepage + HV Lag), Pillar 2 (Multi-Profile Decomposed Vector Q-Learning + C-GPI + Starvation Mask $\mathcal{M}$), and Pillar 3 (Counterfactual Boundary Introspection), plus research questions $RQ_1\text{--}RQ_4$.
-2. **`components.md`:** System block diagram, state-space cardinality ($576 \times 6 \times 4 \times 3$), memory footprint analysis ($331.8\text{ KB}$), and the 5-model ablation matrix (`M0_COUNT` through `M4_FULL_PROPOSED`).
-3. **`functions.md`:** Exact type signatures, input/output contracts, and invariants for every module.
-4. **`decisions.md`:** Architecture Decision Records (`ADR-001` through `ADR-005`) justifying the mathematical fixes.
-
-### Drop-In Python Implementation Modules
-5. **`rl_state.py`:** Complete implementation of Pillar 1 (`SeepageParams`, `compute_seepage_clear_time`, `discretize_clear_time`, `build_seepage_rl_state`, and `invert_clear_time_to_vehicles`).
-6. **`rl_agent.py`:** Complete implementation of Pillar 2 (`DecomposedVectorQLearner`, `compute_smdp_vector_reward`, `compute_starvation_mask`, C-GPI runtime profile switching, and parallel SMDP vector Bellman updates).
-7. **`counterfactual_explainer.py`:** Complete implementation of Pillar 3 (`CounterfactualIntrospector`, component attribution, profile-flip sensitivity, L2 hyperplane distance, and physical truck/wait tipping-point calculation).
-8. **`tests/test_three_pillar_core.py`:** Comprehensive `pytest` test suite verifying every mathematical invariant across all 3 pillars.
-
----
-
-## 2. Quick-Start Verification Commands
-
-Copy the Python files into your repository root and run the automated verification test suite:
-
+## 1. Environment Setup
 ```bash
-pytest tests/test_three_pillar_core.py -v
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-### Expected Test Suite Checks
-* `test_vehicle_conservation_across_seepage_rates`: Verifies that two-wheelers never vanish as $\alpha_{\text{seep}}$ varies from $0.0$ to $0.75$ and that red-phase seepage strictly reduces clearance time $T_{\text{clear}}$.
-* `test_heavy_vehicle_pore_blockage_and_startup_lag`: Verifies that adding heavy trucks increases startup inertia lag $\tau_{\text{lag}}$ and suppresses motorcycle front-seepage.
-* `test_zero_retraining_profile_switch_flips_action`: Verifies that switching `agent.set_active_profile("freight_priority")` immediately flips the chosen signal phase in under $1\text{ ms}$ without retraining.
-* `test_dual_starvation_mask_never_deadlocks`: Verifies that when both NS and EW exceed $W_{\max} = 45\text{ s}$ simultaneously, $\mathcal{M}(s,a)$ prioritizes the dominant starved approach with sufficient green duration to clear $T_{\text{clear}}$ and never masks out all 6 actions.
-* `test_counterfactual_attribution_and_physical_tipping_point`: Verifies that component attributions sum to $100\%$ of the decision margin and that `opposing_trucks_to_flip` returns exact integer vehicle counts.
+## 2. Linting & Automated Verification Suite
+```bash
+ruff check .
+pytest -v
+# Or via unified CLI:
+python reproduce.py verify
+```
+Runs ruff lint checks and the `21`-test verification suite (`tests/test_three_pillar_core.py`) covering conservation laws, same-phase continuation flow, warm-up cohort isolation, EDF safety parity in `EdgeLookupController`, SMDP rewards, simplex KKT distances, and UI parity.
+
+## 3. Training & Full Paired Statistical Benchmark (`1,500` Runs)
+```bash
+python run_experiments.py
+# Or:
+python reproduce.py eval
+```
+Trains all learned baselines with matched **`2,500`-episode** budgets on disjoint `TRAIN_SEEDS` (`100001..101000`):
+`M0_COUNT`, `M1_STATIC_PCU`, `M2_SEEPAGE_SCALAR`, `M2_FRAP_SCALAR`, `M3_VECTOR_UNMASKED`, `M4_FULL_PROPOSED`, `DQN_BASELINE` (18-feature Adam + Polyak DQN), `SPECIALIST_COMMUTER`, and `SPECIALIST_FREIGHT`.
+
+Evaluates all `10` controllers (`FIXED`, `WEBSTER`, `QUEUE_ACTUATED`, plus the `7` trained agents) across `30` disjoint `TEST_SEEDS` (`1..30`) with action-independent CRN arrival schedules, executes `20`-seed disjoint validation (`VAL_SEEDS 50001..50020`), robustness stress perturbations (including `stochastic_jitter_15pct` / `stochastic_jitter_25pct`), counterfactual fidelity (`200` states), and writes:
+- `experiments/benchmark_results.csv`
+- `experiments/stats_summary.csv`
+- `experiments/validation_check.json`
+- `experiments/training_convergence.csv`
+- `experiments/simplex_sweep.csv`
+- `experiments/training_seed_variance.csv`
+- `experiments/robustness_perturbed.csv`
+- `experiments/sensitivity_results.csv`
+- `experiments/counterfactual_fidelity.json`
+- `experiments/decisions_audit.jsonl`
+- `experiments/latency_memory.json`
+- `experiments/run_manifest.json`
+
+## 4. Generating Publication Figures (PNG + Vector PDF)
+```bash
+python plot_paper_figures.py
+# Or:
+python reproduce.py figures
+```
+
+## 5. Launching the Interactive Console or Headless CLI
+```bash
+python reproduce.py demo
+python reproduce.py demo --headless
+```
