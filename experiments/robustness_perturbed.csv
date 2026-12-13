@@ -1,0 +1,7 @@
+regime,mean_delay_uncensored,std_delay,starved_vehicle_share
+nominal,22.805,2.088,0.00598
+minus_20pct_flow,38.493,6.939,0.17447
+plus_20pct_flow,19.196,1.028,0.0
+low_seepage_regime,23.161,1.882,0.006
+stochastic_jitter_15pct,22.918,2.104,0.0046
+stochastic_jitter_25pct,23.176,2.248,0.00623
