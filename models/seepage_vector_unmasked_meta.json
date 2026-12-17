@@ -1,7 +1,8 @@
 {
-  "schema_version": "4.0.0",
-  "architecture": "Seepage-FRAP-EDF",
-  "num_states": 225,
+  "schema_version": "5.0.0",
+  "architecture": "Seepage-Pairwise-FRAP-EDF",
+  "num_states": 206,
+  "num_pair_states": 294,
   "num_modes": 3,
   "num_actions": 12,
   "profiles": {
@@ -35,6 +36,6 @@
     ],
     "train_seed_offset": 0,
     "enable_mask": false,
-    "trained_at": "2026-12-10T10:52:40"
+    "trained_at": "2026-12-17T12:52:11"
   }
 }
