@@ -1,0 +1,5 @@
+{
+  "states_audited": 200,
+  "bucket_transition_fidelity_pct": 100.0,
+  "lattice_decision_flip_verified_count": 17
+}
