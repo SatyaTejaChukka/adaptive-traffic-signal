@@ -1,7 +1,10 @@
 {
-  "profile_switch_ms": 0.00038,
-  "select_action_ms": 0.08947,
-  "explain_decision_ms": 0.46726,
-  "model_npz_bytes": 57494,
-  "num_states_stored": 236
+  "profile_switch_ms": 0.00041,
+  "select_action_ms": 0.15372,
+  "edge_select_action_ms": 0.13976,
+  "explain_decision_ms": 2.28781,
+  "model_npz_bytes": 122964,
+  "edge_json_bytes": 172015,
+  "num_leg_states_stored": 193,
+  "num_pair_states_stored": 270
 }

@@ -5,28 +5,28 @@
   ],
   "scenarios": {
     "S1_2W_SURGE": {
-      "mean_delay_uncensored": 20.034,
-      "w_95": 45.99,
-      "w_max": 61.2,
-      "starved_vehicle_share": 0.00132
+      "mean_delay_uncensored": 18.895,
+      "w_95": 39.68,
+      "w_max": 58.5,
+      "starved_vehicle_share": 0.00049
     },
     "S2_BALANCED": {
-      "mean_delay_uncensored": 23.59,
-      "w_95": 51.79,
-      "w_max": 66.6,
-      "starved_vehicle_share": 0.00646
+      "mean_delay_uncensored": 26.493,
+      "w_95": 56.0,
+      "w_max": 78.7,
+      "starved_vehicle_share": 0.02525
     },
     "S3_FREIGHT": {
-      "mean_delay_uncensored": 26.885,
-      "w_95": 58.18,
-      "w_max": 77.05,
-      "starved_vehicle_share": 0.03517
+      "mean_delay_uncensored": 29.309,
+      "w_95": 62.13,
+      "w_max": 85.5,
+      "starved_vehicle_share": 0.05576
     },
     "S4_REGIME_SHIFT": {
-      "mean_delay_uncensored": 21.86,
-      "w_95": 49.46,
-      "w_max": 66.75,
-      "starved_vehicle_share": 0.00764
+      "mean_delay_uncensored": 22.103,
+      "w_95": 49.58,
+      "w_max": 72.95,
+      "starved_vehicle_share": 0.01362
     }
   }
 }
