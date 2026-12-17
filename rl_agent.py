@@ -500,10 +500,15 @@ class DecomposedVectorQLearner:
             self.active_weights = w / np.sum(w)
             self.active_profile = profile_name
         else:
-            if profile_name not in CANONICAL_PROFILES:
+            resolved_name = (
+                "emergency_corridor"
+                if profile_name == "heavy_freight_priority" and "heavy_freight_priority" not in CANONICAL_PROFILES
+                else profile_name
+            )
+            if resolved_name not in CANONICAL_PROFILES:
                 raise ValueError(f"Unknown canonical profile: {profile_name}")
-            self.active_profile = profile_name
-            self.active_weights = CANONICAL_PROFILES[profile_name].copy()
+            self.active_profile = resolved_name
+            self.active_weights = CANONICAL_PROFILES[resolved_name].copy()
 
     def _assemble_q_matrix(
         self,
