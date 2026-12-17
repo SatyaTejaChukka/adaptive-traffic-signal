@@ -11,7 +11,11 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10", "3.12"]
+        python-version: ["3.10", "3.12", "3.13"]
+
+    env:
+      SDL_VIDEODRIVER: dummy
+      MPLBACKEND: Agg
 
     steps:
       - uses: actions/checkout@v4
@@ -25,15 +29,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install -e . --no-deps
 
-      - name: Lint with ruff
+      - name: Run full verification pipeline (ruff + pytest + 3-seed CRN smoke)
         run: |
-          ruff check .
+          python reproduce.py verify
 
-      - name: Run unit & invariant test suite
+      - name: Run headless console smoke demo
         run: |
-          pytest -v
-
-      - name: Run 3-seed CRN smoke benchmark check
-        run: |
-          python -c "from run_experiments import run_smoke_verification; run_smoke_verification()"
+          python reproduce.py demo --headless --duration 60

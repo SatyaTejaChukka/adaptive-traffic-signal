@@ -2,7 +2,7 @@
 
 **Project:** SeepageRL — Zero-Retraining Multi-Objective Traffic Signal Control for Heterogeneous Seepage Traffic  
 **Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Status:** Executed & Superseded by `v3.0.0` (`Seepage-FRAP-EDF` 4-Phase Unified Console, Dec 13, 2026)  
+**Status:** Executed & Superseded by `v5.0.0` (`Seepage-Pairwise-FRAP-EDF` 4-Phase Unified Console, Dec 17, 2026)  
 **Target Goal:** Top-Tier Research Publication (IEEE T-ITS / TR-C / IEEE ITSC) & Production-Grade Live Demonstrator
 
 ---
@@ -290,9 +290,9 @@ flowchart TD
 
 ---
 
-## Summary of Deliverables Upon Completion (`v3.0.0` Verified)
+## Summary of Deliverables Upon Completion (`v5.0.0` Verified)
 
-1. **Integrated 3-Pillar `Seepage-FRAP-EDF` Codebase:** Protected 4-phase split phasing + Early Gap-Out in pure Python/NumPy, passing all `21` automated verification tests (`ruff` + `pytest`).
-2. **Modern Interactive GUI:** `1480x800` widescreen dashboard wrapping `HeadlessTrafficEnv` directly (`SimSession`) with bike/rickshaw seepage, threshold wait auroras, real-time EQPI explainability, and hotkey controls.
-3. **Headless Benchmark Engine:** Paired 30-seed CRN evaluation across `1,500` runs (`10` controllers $\times$ `5` scenarios), disjoint `VAL_SEEDS` checks, and stochastic discharge jitter stress tests.
-4. **Publication-Ready Figures & Artifacts:** Vector PDF + 300-DPI PNG figures (`fig1`–`fig6`), compressed `.npz` vector Q-bank (`57.5 KB`), and zero-NumPy `seepage_edge_policy.json` (`39.1 KB`).
+1. **Integrated 3-Pillar `Seepage-Pairwise-FRAP-EDF` Codebase:** Protected 4-phase split phasing + Early Gap-Out in pure Python/NumPy, passing all `23` automated verification tests (`ruff` + `pytest`).
+2. **Modern Interactive GUI:** `1480x892` widescreen dashboard framing the full `1400x922` road network cleanly (`SimSession`), featuring LHD bike/rickshaw seepage, threshold wait auroras (`W_target=60.0s`), 2D AABB overlap-free vehicles, real-time EQPI explainability, and hotkey controls.
+3. **Headless Benchmark Engine:** Paired 30-seed CRN evaluation across `1,500` runs (`10` controllers $\times$ `5` scenarios), disjoint `VAL_SEEDS` checks, 5-seed training variance, blind perturbation/sensitivity sweeps, and `100.0%` joint counterfactual fidelity.
+4. **Publication-Ready Figures & Artifacts:** Vector PDF + 300-DPI PNG figures (`fig1`–`fig6`), compressed `.npz` Pairwise-FRAP vector Q-bank (`120.1 KB`), and zero-NumPy `seepage_edge_policy.json` (`168.0 KB`).

@@ -23,6 +23,9 @@ def main() -> int:
         help="Pipeline stage to execute",
     )
     parser.add_argument("--headless", action="store_true", help="Run demo in headless CLI mode")
+    parser.add_argument("--scenario", default="S2_BALANCED", help="Scenario ID for demo (e.g. S1_2W_SURGE..S5_OVERLOAD_STRESS)")
+    parser.add_argument("--seed", type=int, default=42, help="RNG seed for demo")
+    parser.add_argument("--duration", type=int, default=300, help="Demo simulation duration in seconds")
     args = parser.parse_args()
 
     if args.command in ("verify", "all"):
@@ -32,6 +35,8 @@ def main() -> int:
         rc = subprocess.call([sys.executable, "-m", "pytest", "-v"])
         if rc != 0:
             return rc
+        from run_experiments import run_smoke_verification
+        run_smoke_verification()
 
     if args.command == "train":
         from config import MODEL_DIR, MODEL_PATH
@@ -69,10 +74,19 @@ def main() -> int:
 
     if args.command == "demo":
         from simulation import SimSession, SimulationApp
-        sess = SimSession()
+        sess = SimSession(
+            scenario_id=args.scenario,
+            seed=args.seed,
+            sim_duration_sec=float(args.duration),
+        )
         if args.headless:
-            m = sess.run_headless(max_seconds=300)
-            print(f"[HEADLESS] Throughput={m.throughput_veh_per_sec:.3f} MeanDelay={m.mean_delay_uncensored_sec:.2f}s")
+            m = sess.run_headless(max_seconds=int(args.duration))
+            print(
+                f"[HEADLESS] Scenario={args.scenario} Seed={args.seed} "
+                f"Throughput={m.throughput_veh_per_sec:.3f} "
+                f"MeanDelay={m.mean_delay_uncensored_sec:.2f}s "
+                f"W95={m.w_95_sec:.1f}s Wmax={m.w_max_sec:.1f}s"
+            )
         else:
             SimulationApp(session=sess).run_loop()
 

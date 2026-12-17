@@ -1,10 +1,10 @@
-# Novel Invention Disclosures for Patent Filing
+# Technical Architecture & Patentability Research Notes
 **Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Updated:** December 13, 2026 (v3.0.0 `Seepage-FRAP-EDF` 4-Phase Architecture Alignment)  
-**Status:** CONFIDENTIAL — DO NOT PUBLISH BEFORE PATENT FILING
+**License:** Open-Source MIT (`LICENSE`)  
+**Updated:** December 17, 2026 (`v5.0.0` `Seepage-Pairwise-FRAP-EDF` 4-Phase Architecture Alignment)
 
-> [!CAUTION]
-> This document is a **confidential invention disclosure**. Review repository visibility before sharing publicly or filing a patent application. Any public disclosure before filing can affect novelty depending on jurisdiction.
+> [!NOTE]
+> This repository is publicly released under the MIT License (`LICENSE`). These technical notes document prior-art comparisons and architectural differentiators for academic reference; consult legal counsel regarding statutory publication rules before any filing in jurisdictions lacking a grace period.
 
 ---
 
@@ -316,20 +316,19 @@ A high confidence (> 0.3) indicates the agent has a strong preference. A low con
 
 ---
 
-## Implementation Status in Current Codebase (v3.0.0 `Seepage-FRAP-EDF`)
+## Implementation Status in Current Codebase (`v5.0.0` `Seepage-Pairwise-FRAP-EDF`)
 
-The current codebase implements the **4-Phase `Seepage-FRAP-EDF` 3-Pillar Architecture** (replacing the initial v1 CSFS draft and v2.1.0 2-phase prototype):
+The current codebase implements the **4-Phase `Seepage-Pairwise-FRAP-EDF` 3-Pillar Architecture** (replacing the initial v1 CSFS draft and earlier v2/v3 prototypes):
 
 | Pillar / Invention | Status | Key Modules |
 |---|---|---|
-| **Pillar 1 (Per-Leg Seepage Discharge $T_{\text{clear}}$ & FRAP Leg State)** | Implemented | [`config.py`](config.py), [`rl_state.py`](rl_state.py) (`compute_seepage_clear_time`, `encode_leg_state`, `build_seepage_rl_state`, `find_min_vehicles_to_reach_clear_time`) |
-| **Pillar 2 (Constrained Vector Q-Learning, C-GPI, EDF Mask & Edge JSON)** | Implemented | [`rl_agent.py`](rl_agent.py) (`DecomposedVectorQLearner`, `compute_smdp_vector_reward`, `compute_starvation_mask`, `EdgeLookupController`), [`reward.py`](reward.py) |
-| **Pillar 3 (Exact Counterfactual Boundary Introspection - EQPI)** | Implemented | [`counterfactual_explainer.py`](counterfactual_explainer.py) (`CounterfactualIntrospector`, `_project_to_simplex_boundary`, `explain_decision`), [`simulation.py`](simulation.py) |
+| **Pillar 1 (Per-Leg Seepage Discharge $T_{\text{clear}}$ & Pairwise-FRAP State)** | Implemented | [`config.py`](config.py), [`rl_state.py`](rl_state.py) (`compute_seepage_clear_time`, `encode_leg_state`, `encode_pair_states_for_leg`, `build_seepage_rl_state`, `find_min_vehicles_to_reach_clear_time`) |
+| **Pillar 2 (Pairwise-FRAP Vector Q-Learning, C-GPI, EDF Mask & Edge JSON `5.0.0`)** | Implemented | [`rl_agent.py`](rl_agent.py) (`DecomposedVectorQLearner`, `compute_smdp_vector_reward`, `compute_starvation_mask`, `EdgeLookupController`), [`reward.py`](reward.py) |
+| **Pillar 3 (2D Simplex$^3$ & Joint Physical Counterfactuals - EQPI)** | Implemented | [`counterfactual_explainer.py`](counterfactual_explainer.py) (`CounterfactualIntrospector`, `_min_cgpi_simplex_distance`, `_find_joint_vehicle_flip`, `explain_decision`), [`simulation.py`](simulation.py) |
 
 ---
 
-## Next Steps for Patent Filing
+## References & Verification Artifacts
 
-1. **Consult a patent attorney** regarding repository visibility and jurisdiction-specific grace periods before filing.
-2. **Update claims** to reflect the v3.0.0 `Seepage-FRAP-EDF` 3-pillar novelty (4-phase protected split phasing with Early Gap-Out, phase-invariant FRAP leg encoding of 3-stage seepage clearance $T_{\text{clear}}$, multi-profile C-GPI with predictive multi-leg EDF masking, and exact simplex/leg-lattice counterfactual tipping points).
-3. **Include empirical figures** from `images/paper_figures/` (`fig1`–`fig6`) and dashboard screenshots (`images/dashboard_screenshot.png`) as prototype evidence.
+1. **Quantitative Evidence (`experiments/`):** 30-seed paired CRN CSVs (`benchmark_results.csv`), Holm-Bonferroni & Wilcoxon statistics (`stats_summary.csv`), 200-state joint counterfactual fidelity (`counterfactual_fidelity.json` — `100.0%`, `40/40`), and latency telemetry (`latency_memory.json`).
+2. **Figures & Console Visuals:** Publication plots in [`images/paper_figures/`](images/paper_figures/) (`fig1`–`fig6`) and dashboard screenshot in [`images/dashboard_screenshot.png`](images/dashboard_screenshot.png).

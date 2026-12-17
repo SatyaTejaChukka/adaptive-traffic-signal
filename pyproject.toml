@@ -1,7 +1,11 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "seepagerl"
-version = "3.0.0"
-description = "Physics-Informed Zero-Retraining Multi-Objective Traffic Signal Control with Exact Counterfactual Auditability"
+version = "5.0.0"
+description = "Parametric Seepage-Aware Multi-Objective Traffic Signal Control with Model-Relative Counterfactual Analysis"
 readme = "readme.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -22,8 +26,31 @@ dev = [
 [project.scripts]
 seepagerl = "reproduce:main"
 
+[tool.setuptools]
+packages = [
+    "seepagerl",
+    "seepagerl.config",
+    "seepagerl.environment",
+    "seepagerl.control",
+]
+py-modules = [
+    "config",
+    "rl_state",
+    "rl_agent",
+    "reward",
+    "counterfactual_explainer",
+    "headless_runner",
+    "simulation",
+    "run_experiments",
+    "plot_paper_figures",
+    "reproduce",
+]
+
+[tool.setuptools.package-dir]
+seepagerl = "src/seepagerl"
+
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 
 [tool.ruff]

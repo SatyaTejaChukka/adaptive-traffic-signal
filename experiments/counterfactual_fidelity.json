@@ -1,5 +1,7 @@
 {
   "states_audited": 200,
-  "bucket_transition_fidelity_pct": 100.0,
-  "lattice_decision_flip_verified_count": 17
+  "flip_found_count": 40,
+  "verified_decision_flip_count": 40,
+  "decision_flip_fidelity_pct": 100.0,
+  "params_s_sat": 1.2
 }
