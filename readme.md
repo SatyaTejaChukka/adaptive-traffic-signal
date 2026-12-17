@@ -1,53 +1,56 @@
-# SeepageRL: Physics-Informed Zero-Retraining Multi-Objective Traffic Signal Control with Exact Counterfactual Auditability
+# SeepageRL: Parametric Seepage-Aware Multi-Objective Traffic Signal Control with Counterfactual Boundary Analysis
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Verification Suite](https://img.shields.io/badge/pytest-21%20passed-brightgreen.svg)](tests/test_three_pillar_core.py)
+[![Verification Suite](https://img.shields.io/badge/pytest-23%20passed-brightgreen.svg)](tests/test_three_pillar_core.py)
 
-**Target Publication:** IEEE ITSC / IEEE Transactions on Intelligent Transportation Systems (T-ITS) / Transportation Research Part C  
-**Architecture:** Unified 1-Second SimCore + MUTCD/IRC:93 4-Phase Split Phasing with Adaptive Early Gap-Out + 3-Pillar Heterogeneous Traffic Control (`Seepage-FRAP-EDF` + Constrained Vector Q-Learning with C-GPI + Exact Counterfactual Introspection)
+**Study Scope:** Empirical Synthetic-Benchmark Study (`Seepage-Pairwise-FRAP-EDF`, `schema_version = "5.0.0"`)  
+**Architecture:** Unified 1-Second SimCore + Protected 4-Phase Single-Approach Split Phasing with Adaptive Early Gap-Out + Parametric Seepage Estimator + FRAP-Inspired Pairwise Vector Q-Learning (GPI) + Model-Relative Counterfactual Boundary Introspection
 
 ---
 
-## 1. Overview & Research Highlights
+## 1. Overview & Research Scope
 
-Standard reinforcement learning (RL) traffic controllers make two structural mistakes in heterogeneous, non-lane-disciplined urban traffic:
-1. **The Linear Discharge Fallacy:** Two-wheelers (`bike`, `rickshaw`) filter laterally to the stop-line during red phases (**seepage**) and discharge in a high-density burst ($S_{\text{burst}} = 3.60\text{ veh/s}$), whereas heavy vehicles (`bus`, `truck`) block lateral channels ($\rho_{\text{HV}}$) and induce startup inertia lag ($\tau_{\text{lag}}$). Meanwhile, real-world safety against permissive turning conflicts requires single-approach protected green phasing (`North` $\to$ `East` $\to$ `South` $\to$ `West` selectable dynamically on demand) with `3s` Yellow + `2s` All-Red intergreen transitions.
-2. **Retraining Lock-In & Opaque Decisions:** Scalar RL models require retraining when operational priorities shift and cannot provide exact, verifiable decision boundaries or physical tipping points.
+Traffic signal controllers built for lane-disciplined homogeneous traffic miss two mechanisms common in mixed urban intersections:
+1. **Heterogeneous Discharge & Phase Safety:** Two-wheelers (`bike`, `rickshaw`) filter laterally to stop-line reservoirs during red intervals (**parametric seepage**) and burst out at green onset ($S_{\text{burst}} = 3.60\text{ veh/s}$), whereas heavy vehicles (`bus`, `truck`) hinder lateral filtering ($\rho_{\text{HV}}$) and induce startup inertia lag ($\tau_{\text{lag}}$). Meanwhile, protecting opposing turning traffic motivates single-approach protected green phasing (`North`, `East`, `South`, `West` dynamically scheduled) with `3s` Yellow + `2s` All-Red intergreen transitions.
+2. **Preference Adaptation & Decision Auditability:** Single-objective scalar RL requires retraining when operator weights change and offers opaque action choices.
 
-**SeepageRL addresses both via a unified 3-Pillar `Seepage-FRAP-EDF` Architecture on a single 1-second simulation core:**
-- **Pillar 1 (`rl_state.py`):** Per-approach 3-stage seepage clearance time $T_{\text{clear}}$ strictly conserving two-wheelers across all seepage rates, encoded via a **FRAP-style phase-invariant per-leg representation** `(is_curr, b_t, b_w, dom, rel_p)` (`360` theoretical states per approach; `236` reachable leg keys stored across all `4` approaches) and `12` adaptive single-approach macro-actions (`3-6s`, `4-11s`, `5-16s` with real-time Early Gap-Out).
-- **Pillar 2 (`rl_agent.py`):** 4-profile reward-decomposed Vector Q-Bank over orthogonal heads (`Commuter Clearance`, `Fairness/Delay`, `Heavy Freight`), Constrained Generalized Policy Improvement (C-GPI) for **zero-retraining profile switching in `0.00038 ms`**, and a **Predictive Multi-Leg Earliest-Deadline-First (EDF) Starvation Mask** $\mathcal{M}(s,a)$ anchored to target starvation envelope $W_{\max} = 60.0\text{ s}$ (`10.0s` look-ahead margin).
-- **Pillar 3 (`counterfactual_explainer.py`):** Exact signed component contributions ($\sum_i w_i \Delta Q_i = \Delta Q$), Simplex-constrained KKT minimum L2 weight shifts, 1D leg-state lattice walk, and monotone-searched integer vehicle tipping points (`0.467 ms` per decision, `100.0%` bucket-transition fidelity across `200` audited states).
+**SeepageRL implements a 3-layer tabular architecture evaluated on our unified 1-second synthetic simulator (`docs/research_decisions.md`, `artifacts/exploratory/README.md`):**
+- **Pillar 1 — Parametric Seepage Estimator & FRAP-Inspired Competition State (`rl_state.py`):** Per-approach 3-stage parametric clearance estimator $T_{\text{clear}}$ strictly conserving two-wheelers across seepage fractions, encoded via **phase-invariant per-leg tuples** `(is_curr, b_t, b_w, dom, rel_p)` (`360` theoretical states; `193` visited) paired with **FRAP-inspired pairwise competition tuples** `(is_curr_d, b_t_d, b_w_d, opp_b_t_q, opp_b_w_q)` (`480` theoretical states; `270` visited) over `12` adaptive single-approach macro-actions (`3-6s`, `4-11s`, `5-16s` Early Gap-Out).
+- **Pillar 2 — Constrained Pairwise Vector Q-Learning (GPI) & Heuristic EDF Mask (`rl_agent.py`):** Linearly additive 4-profile Vector Q-Bank ($Q_m = Q_m^{\text{self}} + \frac{1}{3}\sum_{q \neq d} C_m^{\text{pair}}$) over orthogonal heads (`Commuter Clearance`, `Fairness/Delay`, `Heavy Freight`) trained with Normalized LMS and continuous-time SMDP integral discounting (`dt_smdp`), empirical **Generalized Policy Improvement (C-GPI)** for zero-retraining weight switching (`0.00043 ms`), and a **Predictive Heuristic EDF Deadline Mask** $\mathcal{M}(s,a)$ targeting starvation-mitigation envelope $W_{\text{target}} = 60.0\text{ s}$ (`10.0s` margin, relaxing to max-wait leg when multi-leg deadlines saturate).
+- **Pillar 3 — Model-Relative Counterfactual Introspection (`counterfactual_explainer.py`):** Computes exact algebraic component contributions ($\sum_i w_i \Delta Q_i = \Delta Q$), exact 2D Simplex$^3$ convex polygon clipping weight-shift distances across rival Q-heads, and joint 4-leg model-predicted vehicle tipping searches (`2.08 ms` latency, **`100.0%` model decision-flip consistency across `200` audited states, `40/40` verified**). Note: counterfactual attributions reflect exact stored Q-values and parametric $T_{\text{clear}}$ estimates, not empirical field causality.
+
+![SeepageRL Unified Console](images/dashboard_screenshot.png)
 
 ---
 
 ## 2. Empirical Results (30 Disjoint Test Seeds, Paired CRN)
 
-Evaluated across `1,500` paired CRN runs (`10` controllers $\times$ `5` scenarios $\times$ `30` disjoint test seeds `1..30`, `1,800s` episodes with `300s` warm-up excluded and non-eval warmup cohort isolation), with all learned baselines (`M0`, `M1`, `M2_SEEPAGE_SCALAR`, `M2_FRAP_SCALAR`, `M3_VECTOR_UNMASKED`, `M4_FULL_PROPOSED`, `DQN_BASELINE`, and Specialists) trained for matched **`2,500` episodes** strictly on disjoint `TRAIN_SEEDS 100001..101000`:
+Evaluated across `1,500` paired CRN runs (`10` controllers $\times$ `5` scenarios $\times$ `30` disjoint test seeds `1..30`, `1,800s` episodes with `300s` warm-up excluded and non-eval warmup cohort isolation), with all learned models (`M0_COUNT`, `M1_STATIC_PCU`, `M2_SEEPAGE_SCALAR` all sharing the same Pairwise-FRAP-EDF backbone, `M3_VECTOR_UNMASKED`, `M4_FULL_PROPOSED`, `DQN_BASELINE`, and Specialists) trained for matched **`2,500` episodes** strictly on disjoint `TRAIN_SEEDS 100001..101000`:
 
-| Scenario (Target $V/C$) | `FIXED` Delay | `WEBSTER` Delay | `QUEUE_ACT` Delay | `M2_FRAP` Delay | `M3_UNMASK` Delay ($W_{\max}$) | `DQN_EDF` Delay | **`M4_PROPOSED` Delay ($W_{\max}$)** | `M4` Starved |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`S1_2W_SURGE`** (~0.62) | 31.07s | 29.92s | 19.62s | 20.35s | 19.74s (86.8s) | 18.76s | **19.31s** (61.0s) | **0.0005** |
-| **`S2_BALANCED`** (~0.74) | 52.93s | 37.53s | 23.13s | 23.64s | 23.14s (97.0s) | 21.62s | **22.77s** (66.5s) | **0.0052** |
-| **`S3_FREIGHT`** (~0.80) | 134.48s | 48.00s | 26.65s | 26.28s | 29.71s (134.3s) | 24.26s | **26.36s** (78.4s) | **0.0289** |
-| **`S4_REGIME_SHIFT`** (~0.71) | 46.50s | 38.95s | 22.15s | 22.54s | 23.70s (121.0s) | 20.70s | **21.99s** (71.4s) | **0.0123** |
-| **`S5_OVERLOAD`** (~1.24) | 501.44s | 261.01s | 329.78s | 401.88s | 337.52s (804.7s) | 335.46s | **336.76s** (655.0s) | 0.9602 |
+| Scenario (Target $V/C$) | `FIXED` Delay | `WEBSTER` Delay | `QUEUE_ACT` Delay | `M1_PCU` Delay | `M2_SEEPAGE` Delay | `M3_UNMASK` Delay ($W_{\max}$) | `DQN_EDF` Delay | **`M4_PROPOSED` Delay ($W_{\max}$)** | `M4` Starved |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`S1_2W_SURGE`** (~0.57) | 29.86s | 28.40s | 19.52s | 18.82s | 18.47s | 18.40s (57.9s) | 18.59s | **18.49s** (57.7s) | **0.0004** |
+| **`S2_BALANCED`** (~0.73) | 70.01s | 40.99s | 28.53s | 26.78s | 25.24s | 25.05s (81.9s) | 24.86s | **25.64s** (75.7s) | **0.0202** |
+| **`S3_FREIGHT`** (~0.78) | 133.12s | 51.20s | 31.99s | 30.93s | 28.16s | 26.77s (90.4s) | 27.39s | **28.18s** (77.6s) | **0.0378** |
+| **`S4_REGIME_SHIFT`** (~0.68) | 47.27s | 38.18s | 24.14s | 23.72s | 22.49s | 21.80s (82.8s) | 22.35s | **22.09s** (72.1s) | **0.0151** |
+| **`S5_OVERLOAD`** (~1.24) | 413.57s | 260.01s | 242.95s | 241.26s | 236.42s | 90.61s (256.1s) | 235.39s | **234.58s** (441.8s) | 0.9472 |
 
-- **Statistical Significance & Trade-off:** `M4_FULL_PROPOSED` cuts mean delay by `37.9%–80.4%` vs `FIXED` and `35.5%–45.1%` vs `WEBSTER` across `S1..S4` ($p_{\text{Holm}} = 0.0$), outperforms `M0_COUNT` (`21.60s–33.31s`), `M1_STATIC_PCU` (`20.92s–34.35s`), and `M2_SEEPAGE_SCALAR` (`23.58s–42.72s`) ($p_{\text{Holm}} \le 3.3\times 10^{-5}$), and significantly lowers $W_{\max}$ and starved share vs both `M3_VECTOR_UNMASKED` ($p_{\text{Holm}} = 0.0$) and `QUEUE_ACTUATED` ($p_{\text{Holm}} \le 0.0073$). Against a continuous `18`-feature Adam `DQN_BASELINE` equipped with the same EDF mask, neural `DQN_BASELINE` attains `0.55s–2.10s` lower undersaturated delay, whereas `M4_FULL_PROPOSED` retains zero-retraining C-GPI weight switching, deterministic auditability, and pure-Python JSON deployment (`models/seepage_edge_policy.json`, `39.1 KB`).
-- **Disjoint Validation, Jitter Robustness & Counterfactual Fidelity:** Validated across `20` disjoint `VAL_SEEDS` (`50001..50020`, `experiments/validation_check.json`: `S1=20.03s`, `S2=23.59s`, `S3=26.89s`, `S4=21.86s`), resilient to unobserved per-cycle stochastic discharge jitter (`+15%` jitter: `22.92s`, `+25%` jitter: `23.18s` vs `22.81s` nominal), and verified at `100.0%` bucket-transition fidelity across `200` audited states (`experiments/counterfactual_fidelity.json`).
+- **Statistical Significance & Trade-off:** `M4_FULL_PROPOSED` cuts mean delay by `38.1%–78.8%` vs `FIXED` and `34.9%–45.0%` vs `WEBSTER` (capped at `MAX_GREEN_DURATION = 16s`) across `S1..S4` ($p_{\text{Holm}} < 10^{-5}$), significantly beats `QUEUE_ACTUATED`, `M0_COUNT` (`19.14s–31.24s`), and `M1_STATIC_PCU` (`18.82s–30.93s`) across `S1..S4` ($p_{\text{Holm}} \le 0.0005$), achieves statistical parity with single-objective `M2_SEEPAGE_SCALAR` ($p_{\text{Holm}} \ge 0.17$), and reduces tail $W_{\max}$ by up to `12.9s` vs unmasked `M3_VECTOR_UNMASKED` (`S3`, `S4`). Under impossible oversaturation (`S5`, $V/C \approx 1.24$), EDF-masked controllers enforce round-robin fairness (`234.58s–242.95s`), whereas unmasked `M3` prioritizes short light legs for higher throughput (`0.520 veh/s`, `90.61s`) by allowing heavy opposing legs to build longer tails. Against continuous 18-feature `DQN_BASELINE`, `M4_FULL_PROPOSED` achieves statistical parity in `S1`, `S4` (`22.09s vs 22.35s`), and `S5` (`234.58s vs 235.39s`) while compiling to a `168 KB` pure-Python JSON edge policy (`models/seepage_edge_policy.json`, `0.233 ms` lookup) with zero-retraining C-GPI switching and analytical counterfactuals.
+- **Disjoint Validation, Blind Jitter & Fidelity:** Validated across `20` disjoint `VAL_SEEDS` (`50001..50020`: `S1=18.90s`, `S2=26.49s`, `S3=29.31s`, `S4=22.10s`), tight across `5` independent `2,500`-ep training seeds (`25.84s–27.01s`, mean `26.48s ± 0.48s`), resilient under truly blind physics perturbations (`+15%` jitter: `27.32s`, `+25%` jitter: `27.76s`, low-seepage `27.92s` vs `27.01s` nominal), and verified at **`100.0%` joint decision-flip fidelity** (`40/40` flips verified across `200` audited states, `experiments/counterfactual_fidelity.json`).
 
 ---
 
 ## 3. Interactive Console & Unified CLI (`reproduce.py` / `simulation.py`)
 
-The Pygame console (`simulation.py`) wraps `HeadlessTrafficEnv` directly via `SimSession` in a single-threaded `1480 × 800` layout (`1060 × 606` viewport + `194px` bottom ribbon + `420px` telemetry cockpit):
+The Pygame console (`simulation.py`) wraps `HeadlessTrafficEnv` directly via `SimSession` in a single-threaded `1480 × 892` layout (`1060 × 698` viewport preserving the full `1400 × 922` road network + `194px` bottom ribbon + `420px` telemetry cockpit):
 
 ```bash
 pip install -r requirements.txt
+pip install -e . --no-deps
 python reproduce.py demo
 # Or headless CLI / full pipeline stages:
-python reproduce.py demo --headless
+python reproduce.py demo --headless --scenario S2_BALANCED --seed 42 --duration 300
 python reproduce.py verify
 python reproduce.py eval
 python reproduce.py figures
@@ -74,9 +77,12 @@ python reproduce.py figures
 ## 4. Reproducing Verification, Benchmarks & Figures
 
 ```bash
-# 1. Lint & run full 21-test invariant, physics, EDF mask & UI parity suite
+# 1. Lint & run full 23-test invariant, physics, EDF mask, AABB visual & UI parity suite
 ruff check .
 pytest -v
+
+# Or full verification pipeline (ruff + pytest + 3-seed CRN smoke):
+python reproduce.py verify
 
 # 2. Train all agents on disjoint TRAIN_SEEDS & run 1,500-run paired CRN benchmark + stats + validation + robustness
 python run_experiments.py
@@ -92,17 +98,17 @@ python plot_paper_figures.py
 ```
 ├── config.py                     # Single source of truth: physics, cutoffs, 4-phase action specs, V/C scenarios, disjoint seeds
 ├── reproduce.py                  # Unified CLI entry point (verify | train | eval | figures | demo | all)
-├── rl_state.py                   # Pillar 1: Per-approach T_clear, 360-state FRAP encoder, exact tipping search
-├── rl_agent.py                   # Pillar 2: Orthogonal vector reward, EDF look-ahead mask, C-GPI, EdgeLookupController, safe .npz I/O
-├── counterfactual_explainer.py   # Pillar 3: Signed attribution, simplex KKT distance, leg lattice tipping points
-├── reward.py                     # SMDP vector reward & scalarization wrapper
+├── rl_state.py                   # Pillar 1: Per-approach T_clear, 360-leg / 480-pair FRAP encoders, exact tipping search
+├── rl_agent.py                   # Pillar 2: Orthogonal SMDP integral vector reward, Pairwise-FRAP Q-bank, EDF mask, C-GPI, Edge JSON
+├── counterfactual_explainer.py   # Pillar 3: Signed attribution, 2D Simplex^3 convex polygon clipping, joint vehicle tipping points
+├── reward.py                     # SMDP vector reward & validated profile scalarization wrapper
 ├── headless_runner.py            # Unified 1-second SimCore (CRN arrival schedule, Early Gap-Out, cohort isolation) & trainer
-├── simulation.py                 # Single-threaded 1480x800 Pygame console + headless CLI wrapping SimCore
-├── run_experiments.py            # 10-model benchmark, Holm-Bonferroni stats, validation, simplex, sensitivity & latency suite
+├── simulation.py                 # Single-threaded 1480x892 Pygame console (1400x922 road view) + headless CLI wrapping SimCore
+├── run_experiments.py            # 10-controller benchmark, Holm-Bonferroni & Wilcoxon stats, validation, blind sensitivity & latency
 ├── plot_paper_figures.py         # Generates PNG + vector PDF figures (fig1–fig6)
 ├── tests/
-│   └── test_three_pillar_core.py # 21 pytest invariant, CRN, continuation-flow, EDF safety, counterfactual & UI parity tests
+│   └── test_three_pillar_core.py # 23 pytest invariant, CRN, continuation-flow, EDF safety, counterfactual & visual AABB overlap tests
 ├── experiments/                  # Paired CSVs, Holm-Bonferroni stats, validation JSON, convergence, robustness & sensitivity outputs
-├── models/                       # Trained .npz + _meta.json Q-banks and edge JSON policy
+├── models/                       # Trained .npz + _meta.json (schema 5.0.0) Q-banks and edge JSON policy
 └── docs/                         # PRD, architecture specs, ADRs, function contracts, manuscript & reproduction guide
 ```

@@ -1,8 +1,8 @@
 # SeepageRL — Full Project & Documentation Audit, Pending Work, and Improvement Roadmap
 
 **Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Audit Date:** December 9, 2026 (Updated December 13, 2026)  
-**Status:** RESOLVED in `v3.0.0` (`Seepage-FRAP-EDF`) — All simulation core fixes, 4-phase split phasing + Early Gap-Out, fair baselines (`FIXED`, `WEBSTER`, `QUEUE_ACTUATED`, `M0`–`M4`, `M2_FRAP_SCALAR`, `DQN_BASELINE`), EDF safety parity in `EdgeLookupController`, counterfactual margins, `VAL_SEEDS`, `stochastic_jitter`, publication figures (`fig1`–`fig6`), MIT `LICENSE`, CI, docs, and `21` pytest checks are completed and verified. Only external-validity SUMO sublane cross-validation and real-world traffic calibration remain as future research extensions.
+**Audit Date:** December 9, 2026 (Updated December 17, 2026)  
+**Status:** RESOLVED in `v5.0.0` (`Seepage-Pairwise-FRAP-EDF`) — All simulation core fixes, 4-phase split phasing + Early Gap-Out, Pairwise-FRAP decomposition (`Q_self + 1/3 sum Q_pair`) with SMDP integral discounting, fair Pairwise-FRAP baselines (`FIXED`, 16s-capped `WEBSTER`, `QUEUE_ACTUATED`, `M0`–`M4`, `EDGE_JSON_M4`, `DQN_BASELINE`), exact 2D Simplex & joint counterfactuals (`100.0%` fidelity), `VAL_SEEDS`, blind `stochastic_jitter` sweeps, `1400x922` uncropped AABB-safe Pygame console, publication figures (`fig1`–`fig6`), MIT `LICENSE`, CI, docs, and `23` pytest checks are completed and verified. Only external-validity SUMO sublane cross-validation and real-world traffic calibration remain as future research extensions.
 
 ---
 
