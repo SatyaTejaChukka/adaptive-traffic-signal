@@ -86,6 +86,13 @@ TURN_TARGET_OUT: Dict[Tuple[str, str], str] = {
     ("West", "left"): "N_out",
     ("West", "right"): "S_out",
 }
+SUMO_VTYPE_GUI_COLORS: Dict[str, str] = {
+    "bike": "255,196,0",
+    "rickshaw": "0,210,255",
+    "car": "80,170,255",
+    "bus": "210,100,255",
+    "truck": "255,90,90",
+}
 
 
 def load_sumo_reference_spec() -> Dict[str, Any]:
@@ -148,6 +155,7 @@ def _vtype_xml_block(sumo_ref: Mapping[str, Any]) -> str:
         accel = float(vt.get("accel_mps2", 2.2))
         lines.append(
             f'    <vType id="{cls_name}" vClass="{vt["vClass"]}" '
+            f'color="{SUMO_VTYPE_GUI_COLORS.get(cls_name, "255,220,80")}" '
             f'length="{vt["length_m"]}" width="{vt["width_m"]}" '
             f'minGap="{vt["minGap_m"]}" minGapLat="{vt["minGapLat_m"]}" '
             f'maxSpeed="{vt["maxSpeed_mps"]}" maxSpeedLat="{vt["maxSpeedLat_mps"]}" '
@@ -419,10 +427,26 @@ def run_sumo_closed_loop_episode(
         cfg_path = tmp_dir / "eval.sumocfg"
         rou_path.write_text("\n".join(rou_lines), encoding="utf-8")
 
+        gui_settings_line = ""
+        if gui:
+            gui_settings_path = tmp_dir / "viewsettings.xml"
+            gui_settings_path.write_text(
+                """<viewsettings>
+    <scheme name="real world"/>
+    <viewport zoom="100" x="0" y="0" angle="0"/>
+    <vehicles vehicleColorer="0" vehicle_minSize="3.0" 
+              vehicle_exaggeration="3.0" vehicle_constantSize="1"/>
+</viewsettings>
+""",
+                encoding="utf-8",
+            )
+            gui_settings_line = '        <gui-settings-file value="viewsettings.xml"/>\n'
+
         cfg_xml = f"""<configuration>
     <input>
         <net-file value="{net_path.name}"/>
         <route-files value="{rou_path.name}"/>
+{gui_settings_line.rstrip()}
     </input>
     <time>
         <begin value="0"/>
