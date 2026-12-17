@@ -1,7 +1,8 @@
 # Function Contracts and Signatures
 
 **Project Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Language Standard:** Python 3.10+ (`numpy`, `dataclasses`, `typing`)
+**Language Standard:** Python 3.10+ (`numpy`, `dataclasses`, `typing`)  
+**Canonical Contracts Note:** This document specifies the legacy root (`v5.0.0`) modules kept as compatibility shells. Authoritative `v6.0.0` typed contracts live in `src/seepagerl/` (`config/schema.py`, `environment/types.py`, `control/{interfaces,features,objectives,fairness,baselines,morl}.py`, `model/{seepage,calibration,validation}.py`) and are summarized in [`docs/system_architecture_and_components.md`](system_architecture_and_components.md).
 
 ---
 

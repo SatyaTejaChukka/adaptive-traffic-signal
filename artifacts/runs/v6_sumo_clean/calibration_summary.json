@@ -1,0 +1,40 @@
+{
+  "fitted_params": {
+    "s_burst": 1.2000000000080853,
+    "s_sat": 1.3907993237821679,
+    "alpha_max": 0.23209431638294406,
+    "tau_lag_max": 2.060176370065977,
+    "beta_block": 2.9999999999979003
+  },
+  "param_stderr": {
+    "s_burst": 15.9099,
+    "s_sat": 0.654,
+    "alpha_max": 4.5435,
+    "tau_lag_max": 6.3977,
+    "beta_block": 16.045
+  },
+  "train_fit": {
+    "n_samples": 12,
+    "mae_sec": 0.6096,
+    "rmse_sec": 0.7817,
+    "bias_sec": -0.128,
+    "r2": 0.8493,
+    "pi80_coverage": 1.0
+  },
+  "val_fit": {
+    "n_samples": 6,
+    "mae_sec": 0.6557,
+    "rmse_sec": 0.7414,
+    "bias_sec": -0.6557,
+    "r2": 0.8801,
+    "pi80_coverage": 1.0
+  },
+  "test_fit": {
+    "n_samples": 6,
+    "mae_sec": 0.7221,
+    "rmse_sec": 0.9208,
+    "bias_sec": 0.1967,
+    "r2": 0.7772,
+    "pi80_coverage": 1.0
+  }
+}

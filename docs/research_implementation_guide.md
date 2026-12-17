@@ -10,6 +10,8 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
 pip install -e . --no-deps
+# Optional Eclipse SUMO 1.29.0 + TraCI bridge:
+pip install -e ".[sumo]"
 ```
 
 ## 2. Linting & Automated Verification Suite
@@ -19,9 +21,16 @@ pytest -v
 # Or via unified CLI (runs ruff, pytest, and 3-seed CRN smoke verification):
 python reproduce.py verify
 ```
-Runs ruff lint checks, the `23`-test verification suite (`tests/test_three_pillar_core.py`) covering conservation laws, same-phase continuation flow, warm-up cohort isolation, EDF safety parity in `EdgeLookupController`, SMDP rewards, 2D simplex polygon clipping, visual 2D AABB zero-overlap, and UI parity, plus `run_smoke_verification()`.
+Runs ruff lint checks, the `58`-test verification suite across `tests/` (core invariants, `B2` contracts, `C1` simulator, `C2` automaton/shield reachability, and `C3–F` SUMO/MORL/EDF/XAI integration; the live SUMO test auto-skips if optional `.[sumo]` is absent), plus `run_smoke_verification()`.
 
-## 3. Training & Full Paired Statistical Benchmark (`1,500` Runs)
+## 3. Canonical Scientific Pipeline (`v6.0.0`, Immutable Runs)
+```bash
+python reproduce.py scientific --run-id my_verified_run
+python sumo_simulation.py --controller edge --model artifacts/runs/v6_sumo_clean/edge_policy_v6.json
+```
+Writes an immutable artifact bundle under `artifacts/runs/<run_id>/` containing SUMO Sublane calibration trials/fits, 3-seed-offset trained models under `r <= 0` unbiased SMDP costs, paired `30`-seed test CSVs, Holm-Bonferroni & Wilcoxon statistics, `15`-point simplex coverage, closed-loop SUMO Sublane evaluations, conditional `[p10, p50, p90]` counterfactual diagnostics, SHA256-verified `edge_policy_v6.json`, `manifest.json`, and 300-DPI PNG figures.
+
+## 4. Legacy Exploratory v5.0.0 Benchmark (`1,500` Runs)
 ```bash
 python run_experiments.py
 # Or:

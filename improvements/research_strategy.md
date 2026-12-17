@@ -1,5 +1,7 @@
 # Research Paper Strategy & Current Readiness Status
 
+> **Superseded Notice (`v6.0.0`):** This historical `v5.0.0` status note has been superseded by the completed Phase C3–G rebuild documented in [`docs/paper_manuscript.md`](../docs/paper_manuscript.md), [`docs/research_decisions.md`](../docs/research_decisions.md), and [`artifacts/runs/v6_sumo_clean/manifest.json`](../artifacts/runs/v6_sumo_clean/manifest.json).
+
 **Project:** SeepageRL (`Seepage-Pairwise-FRAP-EDF`) — Physics-Informed Zero-Retraining Multi-Objective Traffic Signal Control  
 **Updated:** December 17, 2026 (`schema_version = "5.0.0"`)
 

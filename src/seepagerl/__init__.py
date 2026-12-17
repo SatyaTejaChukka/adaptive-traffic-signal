@@ -21,6 +21,7 @@ from seepagerl.control.interfaces import (
     SignalController,
     VectorPolicyAdapter,
 )
+from seepagerl.control.shield import LegalPhaseShield, ShieldDecision
 from seepagerl.environment.types import (
     DecisionRecord,
     EpisodeOutcomeSummary,
@@ -32,7 +33,9 @@ from seepagerl.environment.types import (
     StepOutcome,
     StepResult,
 )
+from seepagerl.environment.metrics import EpisodeMetrics, QueuedVehicle
 from seepagerl.environment.signal import SignalAutomaton
+from seepagerl.environment.simulator import TrafficIntersectionSimulator
 
 __version__ = "5.0.0"
 
@@ -54,8 +57,13 @@ __all__ = [
     "SignalState",
     "StepOutcome",
     "StepResult",
+    "EpisodeMetrics",
+    "QueuedVehicle",
     "SignalAutomaton",
+    "TrafficIntersectionSimulator",
     "HeadlessEnvContractAdapter",
+    "LegalPhaseShield",
+    "ShieldDecision",
     "SignalController",
     "VectorPolicyAdapter",
 ]

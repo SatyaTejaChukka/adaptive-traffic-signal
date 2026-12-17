@@ -1,7 +1,7 @@
 # Architecture Decision Records (`decisions.md`)
 
 **Project Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Version:** 5.0.0 (`Seepage-Pairwise-FRAP-EDF` 4-Phase Unified Architecture)
+**Version:** `v5.0.0` baseline ADRs (superseded for canonical `v6.0.0` research rebuild decisions by [`research_decisions.md`](research_decisions.md) & [`artifacts/runs/v6_sumo_clean/manifest.json`](../artifacts/runs/v6_sumo_clean/manifest.json))
 
 ---
 

@@ -2,7 +2,7 @@
 
 **Purpose:** This is the implementation-facing companion to [the research-grade rearchitecture plan](research_grade_rearchitecture_plan.md). AI coding agents should use this file as the task order, file map, architecture contract, and completion checklist.  
 **Authority:** This is the canonical implementation task plan, reconciled against the active working tree on 2026-12-17. It does not imply any result is scientifically validated.  
-**Research stage:** The repo now has a v5.0.0 flat runtime plus additive `src/seepagerl/` contracts and an integrated signal timing automaton. Existing model/experiment outputs are labeled exploratory; the root modules still own traffic physics, the package is not yet the full runtime architecture, the observation boundary is perfect-information, and the separate legal/service shield is unfinished.
+**Research stage:** Phases **A–G Completed** (`v6.0.0`, 2026-12-17). The modular `src/seepagerl/` package now owns the simulator, legal shield, predictors, SUMO Sublane calibration/validation bridge, unbiased controllers, statistical suite, counterfactuals, and immutable evidence generation under [`artifacts/runs/v6_sumo_clean/`](../artifacts/runs/v6_sumo_clean/manifest.json); root `v5.0.0` scripts remain preserved as compatibility wrappers, and legacy `models/`/`experiments/` remain exploratory. Empirical field CCTV calibration remains absent by design (`data/README.md`).
 
 ## 0. Instructions for agents working from this plan
 

@@ -132,3 +132,94 @@ def test_zero_intergreen_switch_still_receives_switch_cost_in_macro_reward():
     )
     assert env.current_phase == 1
     assert np.allclose(reward, expected)
+
+
+@pytest.mark.parametrize("action_seq", [(0, 0, 0), (1, 4, 1), (2, 5, 8)])
+def test_macro_and_live_parity_across_modes_extensions_and_gap_out(action_seq):
+    macro = HeadlessTrafficEnv(sim_duration_sec=120, seed=21, record_timeseries=True)
+    live = HeadlessTrafficEnv(sim_duration_sec=120, seed=21, record_timeseries=True)
+    macro.arrival_schedule = {}
+    live.arrival_schedule = {}
+
+    for env in (macro, live):
+        env.queues["North"] = [QueuedVehicle("bike", 0.0), QueuedVehicle("car", 0.0)]
+        env.queues["East"] = [QueuedVehicle("bus", 0.0), QueuedVehicle("truck", 0.0)]
+        env.queues["South"] = [QueuedVehicle("rickshaw", 0.0), QueuedVehicle("car", 0.0)]
+
+    for act in action_seq:
+        _, _, m_done, _ = macro.step(act, active_profile="balanced")
+        live.begin_macro_action(act)
+        while not live.needs_decision() and live.current_time < live.sim_duration_sec:
+            live.tick_one_second(active_profile="balanced")
+        assert macro.current_time == live.current_time
+        assert macro._signal_automaton.state == live._signal_automaton.state
+        if m_done:
+            break
+
+    assert macro.timeseries == live.timeseries
+    assert macro.get_episode_metrics() == live.get_episode_metrics()
+
+
+@pytest.mark.parametrize(
+    "yellow,all_red,sim_dur,act,allow_gap_out,expect_hit_horizon",
+    [
+        (3, 2, 2.0, 3, True, True),   # Truncated mid-yellow
+        (3, 2, 4.0, 3, True, True),   # Truncated mid-all-red
+        (3, 2, 8.0, 4, True, True),   # Truncated mid-green
+        (0, 0, 12.0, 3, True, False), # Zero-intergreen with quick gap-out
+        (0, 0, 4.0, 3, False, True),  # Zero-intergreen truncated mid-green
+    ],
+)
+def test_macro_and_live_parity_for_horizon_truncation_and_zero_intergreen(
+    yellow: int, all_red: int, sim_dur: float, act: int, allow_gap_out: bool, expect_hit_horizon: bool
+):
+    macro = HeadlessTrafficEnv(
+        sim_duration_sec=sim_dur,
+        seed=9,
+        yellow_duration=yellow,
+        all_red_duration=all_red,
+        record_timeseries=True,
+    )
+    live = HeadlessTrafficEnv(
+        sim_duration_sec=sim_dur,
+        seed=9,
+        yellow_duration=yellow,
+        all_red_duration=all_red,
+        record_timeseries=True,
+    )
+    macro.step(act, allow_gap_out=allow_gap_out)
+    live.begin_macro_action(act, allow_gap_out=allow_gap_out)
+    while live.current_time < live.sim_duration_sec and not live.needs_decision():
+        live.tick_one_second()
+
+    assert macro.current_time == live.current_time
+    if expect_hit_horizon:
+        assert macro.current_time == sim_dur
+    else:
+        assert 3.0 <= macro.current_time <= 6.0
+    assert macro._signal_automaton.state == live._signal_automaton.state
+    assert macro.timeseries == live.timeseries
+
+
+def test_allow_gap_out_false_locks_early_gap_out_and_webster_works_across_all_scenarios():
+    signal = SignalAutomaton()
+    signal.request(1, allow_gap_out=False)
+    for _ in range(5):
+        signal.tick()
+    assert signal.gap_out() is False
+    assert signal.state.green_min_sec == 11
+
+    from run_experiments import BaselineWebsterController, evaluate_controller_episode
+
+    for scen in ("S1_2W_SURGE", "S2_BALANCED", "S3_FREIGHT", "S4_REGIME_SHIFT", "S5_OVERLOAD_STRESS"):
+        ctrl = BaselineWebsterController(scen)
+        row, _ = evaluate_controller_episode(
+            "WEBSTER",
+            ctrl,
+            scen,
+            seed=1,
+            sim_duration_sec=90.0,
+            warmup_sec=0.0,
+        )
+        assert row["decisions_count"] >= 1
+        assert row["vehicles_discharged"] >= 0

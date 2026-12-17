@@ -9,6 +9,7 @@ import numpy as np
 
 from config import ACTION_SPACE, APPROACH_ORDER, ENABLE_STARVATION_MASK, MAX_GREEN_DURATION, PCU_WEIGHTS, STARVATION_WAIT_THRESHOLD
 from rl_agent import DecomposedVectorQLearner, EdgeLookupController, compute_starvation_mask, is_starvation_mask_active
+from seepagerl.control.shield import LegalPhaseShield
 from seepagerl.environment.types import (
     EpisodeOutcomeSummary,
     ExecutedAction,
@@ -115,24 +116,32 @@ class HeadlessEnvContractAdapter:
     boundary objects so simulator truth remains hidden from policies.
     """
 
-    def __init__(self, env: Any) -> None:
+    def __init__(self, env: Any, shield: Optional[LegalPhaseShield] = None) -> None:
         self.env = env
+        self.shield = shield or LegalPhaseShield(
+            timing=getattr(getattr(env, "_signal_automaton", None), "timing", None),
+            conflicts=getattr(getattr(env, "_signal_automaton", None), "conflicts", None),
+        )
         self._last_obs: Optional[Observation] = None
 
     def _build_observation(self, state: Tuple[int, ...], telemetry: Dict[str, Any]) -> Observation:
         env = self.env
-        color = "YELLOW" if env.is_yellow else ("ALL_RED" if getattr(env, "is_all_red", 0) else "GREEN")
-        sig = SignalState(
-            current_approach=APPROACH_ORDER[env.current_phase],
-            phase_idx=int(env.current_phase),
-            color=color,  # type: ignore[arg-type]
-            yellow_rem_sec=int(env._live_yellow_rem),
-            all_red_rem_sec=int(env._live_all_red_rem),
-            green_rem_sec=int(env._live_green_rem),
-            green_elapsed_sec=int(env._live_green_elapsed),
-            max_green_sec=MAX_GREEN_DURATION,
-            green_min_sec=int(getattr(env, "_live_min_green", 0)),
-        )
+        sig_obj = getattr(env, "_signal_automaton", None)
+        if sig_obj is not None:
+            sig = sig_obj.state
+        else:
+            color = "YELLOW" if env.is_yellow else ("ALL_RED" if getattr(env, "is_all_red", 0) else "GREEN")
+            sig = SignalState(
+                current_approach=APPROACH_ORDER[env.current_phase],
+                phase_idx=int(env.current_phase),
+                color=color,  # type: ignore[arg-type]
+                yellow_rem_sec=int(env._live_yellow_rem),
+                all_red_rem_sec=int(env._live_all_red_rem),
+                green_rem_sec=int(env._live_green_rem),
+                green_elapsed_sec=int(env._live_green_elapsed),
+                max_green_sec=MAX_GREEN_DURATION,
+                green_min_sec=int(getattr(env, "_live_min_green", 0)),
+            )
         counts = {a: dict(c) for a, c in telemetry["approach_counts"].items()}
         pcu = {
             a: round(sum(cnt.get(k, 0) * PCU_WEIGHTS[k] for k in PCU_WEIGHTS), 4)
@@ -163,6 +172,9 @@ class HeadlessEnvContractAdapter:
         active_profile: str = "balanced",
     ) -> Tuple[ExecutedAction, StepResult]:
         obs_now = self._last_obs if self._last_obs is not None else self.observe()
+        shield_check = self.shield.check_request(requested, obs_now.signal_state)
+        if not shield_check.allowed:
+            raise ValueError(f"LegalPhaseShield blocked action {requested.action_idx}: {shield_check.blocked_reason}")
         prev_phase = obs_now.signal_state.phase_idx
         app, target_p, green_s = ACTION_SPACE[requested.action_idx]
         switched = target_p != prev_phase

@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0.0",
+  "provenance_note": "Literature-grounded nominal ranges for heterogeneous non-lane-based signalized intersections; not fit directly to project-owned field CCTV trajectories.",
+  "parameters": {
+    "s_burst_veh_per_sec": {
+      "value": 3.0,
+      "bounds": [1.5, 4.5],
+      "std_prior": 0.45,
+      "units": "veh/s",
+      "source": "Anusha, Verma & Kavitha (ASCE J. Transp. Eng., 2013): multi-two-wheeler front queue discharge wave sharing effective lane width"
+    },
+    "s_sat_pcu_per_sec": {
+      "value": 1.2,
+      "bounds": [0.7, 1.8],
+      "std_prior": 0.15,
+      "units": "PCU/s",
+      "source": "Two-lane single-approach saturation baseline aligned with Indo-HCM / modified HCM mixed-flow corridor capacity (~2,160 PCU/h/lane equivalent)"
+    },
+    "alpha_max": {
+      "value": 0.65,
+      "bounds": [0.25, 0.90],
+      "std_prior": 0.10,
+      "units": "dimensionless_fraction",
+      "source": "Anusha et al. (2013) & mixed-traffic seepage studies: asymptotic fraction of queued 2W able to filter laterally to the stop-line front during red"
+    },
+    "tau_seep_sec": {
+      "value": 8.0,
+      "bounds": [3.0, 18.0],
+      "std_prior": 1.5,
+      "units": "s",
+      "source": "Red-phase percolation time constant governing buildup of front-seeped two-wheelers"
+    },
+    "tau_lag_max_sec": {
+      "value": 3.5,
+      "bounds": [1.0, 6.0],
+      "std_prior": 0.55,
+      "units": "s",
+      "source": "Indo-HCM / IRC start-up lost time under heavy bus/truck head-of-queue inertia"
+    },
+    "lambda_hv": {
+      "value": 0.85,
+      "bounds": [0.25, 2.0],
+      "std_prior": 0.15,
+      "units": "1/veh",
+      "source": "Marginal startup inertia saturation slope per additional heavy vehicle"
+    },
+    "beta_block": {
+      "value": 1.3,
+      "bounds": [0.4, 2.5],
+      "std_prior": 0.25,
+      "units": "dimensionless_multiplier",
+      "source": "Lateral pore blockage coefficient attenuating 2W seepage when buses/trucks occupy approach width"
+    },
+    "pcu_weights": {
+      "bike": {"value": 0.4, "bounds": [0.2, 0.6], "units": "PCU/veh", "source": "IRC:106 / Indo-HCM 2W effective PCU"},
+      "rickshaw": {"value": 0.8, "bounds": [0.5, 1.2], "units": "PCU/veh", "source": "IRC:106 / Indo-HCM 3W auto-rickshaw PCU"},
+      "car": {"value": 1.0, "bounds": [1.0, 1.0], "units": "PCU/veh", "source": "Reference passenger car unit"},
+      "bus": {"value": 2.2, "bounds": [1.8, 3.0], "units": "PCU/veh", "source": "IRC:106 / Indo-HCM urban transit bus PCU"},
+      "truck": {"value": 2.5, "bounds": [2.0, 3.5], "units": "PCU/veh", "source": "IRC:106 / Indo-HCM heavy commercial truck PCU"}
+    }
+  },
+  "sumo_sublane_reference": {
+    "lateral_resolution_m": 0.2,
+    "approach_width_lanes": 2,
+    "lane_width_m": 3.5,
+    "vtypes": {
+      "bike": {"vClass": "motorcycle", "length_m": 2.0, "width_m": 0.75, "minGap_m": 0.8, "minGapLat_m": 0.20, "maxSpeedLat_mps": 1.2, "lcSublane": 1.8, "lcPushy": 0.35, "maxSpeed_mps": 16.0},
+      "rickshaw": {"vClass": "motorcycle", "length_m": 2.6, "width_m": 1.35, "minGap_m": 1.0, "minGapLat_m": 0.30, "maxSpeedLat_mps": 0.9, "lcSublane": 1.2, "lcPushy": 0.25, "maxSpeed_mps": 12.5},
+      "car": {"vClass": "passenger", "length_m": 4.4, "width_m": 1.80, "minGap_m": 1.8, "minGapLat_m": 0.45, "maxSpeedLat_mps": 0.8, "lcSublane": 0.5, "lcPushy": 0.10, "maxSpeed_mps": 15.0},
+      "bus": {"vClass": "bus", "length_m": 10.5, "width_m": 2.45, "minGap_m": 2.2, "minGapLat_m": 0.60, "maxSpeedLat_mps": 0.5, "lcSublane": 0.2, "lcPushy": 0.00, "maxSpeed_mps": 12.0, "accel_mps2": 1.1},
+      "truck": {"vClass": "truck", "length_m": 8.5, "width_m": 2.45, "minGap_m": 2.2, "minGapLat_m": 0.60, "maxSpeedLat_mps": 0.5, "lcSublane": 0.2, "lcPushy": 0.00, "maxSpeed_mps": 12.0, "accel_mps2": 1.0}
+    }
+  }
+}

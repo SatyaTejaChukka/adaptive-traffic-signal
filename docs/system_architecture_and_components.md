@@ -1,8 +1,8 @@
 # System Architecture and Component Specification
 
 **Project Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Architecture Pattern:** Unified 1-Second SimCore + 4-Phase `Seepage-Pairwise-FRAP-EDF` Vector RL with Exact Counterfactual Introspection  
-**Version:** 5.0.0
+**Architecture Pattern:** Modular `src/seepagerl/` 1-Second SimCore + Independent `LegalPhaseShield` + Unbiased SMDP `Pairwise-FRAP-MORL` + Optional Eclipse SUMO Sublane Cross-Validation (`v6.0.0`, wrapping `v5.0.0` root compatibility scripts)  
+**Canonical Run:** [`artifacts/runs/v6_sumo_clean/`](../artifacts/runs/v6_sumo_clean/manifest.json)
 
 ---
 
@@ -63,7 +63,8 @@
 | File Path | Pillar / Layer | Primary Responsibility |
 | :--- | :---: | :--- |
 | `config.py` | **Core Config** | Single source of truth for physics, `LEG_CLEAR_TIME_CUTOFFS`, `LEG_WAIT_TIME_CUTOFFS`, `APPROACH_ORDER`, `GREEN_MODE_SPECS`, `ACTION_SPACE`, `CANONICAL_PROFILES`, `REWARD_FAIRNESS_BASELINE`, and disjoint seeds. |
-| `reproduce.py` | **CLI Driver** | Unified pipeline entry point (`verify`, `train`, `eval`, `figures`, `demo`, `all`). |
+| `reproduce.py` | **CLI Driver** | Unified pipeline entry point (`verify`, `train`, `eval`, `figures`, `demo`, `scientific`, `all`). |
+| `sumo_simulation.py` | **SUMO Frontend** | Interactive SUMO GUI / headless TraCI runner for `FIXED`, `WEBSTER`, `QUEUE_PRESSURE_PROXY`, and `V6EdgePolicyController` (`pip install -e .[sumo]`). |
 | `rl_state.py` | **Pillar 1** | Per-approach conservation-preserving `compute_seepage_clear_time()`, FRAP `encode_leg_state()` (`360` states) & `encode_pair_states_for_leg()` (`480` states), `build_seepage_rl_state()`, and `find_min_vehicles_to_reach_clear_time()`. |
 | `rl_agent.py` | **Pillar 2** | Orthogonal 3-head SMDP integral `compute_smdp_vector_reward()`, Pairwise-FRAP `DecomposedVectorQLearner`, shared pure-Python `_compute_edf_mask_list()`, `.npz` + `_meta.json` (`5.0.0`), and zero-NumPy `EdgeLookupController`. |
 | `reward.py` | **Reward Shim** | Clean wrapper routing SMDP vector reward computation and validated profile scalarization. |
@@ -74,9 +75,21 @@
 | `plot_paper_figures.py` | **Visualization** | Generates 300-DPI PNG + vector PDF figures (`fig1`–`fig6`). |
 | `src/seepagerl/config/schema.py` | **B2 Config Contract** | Fail-fast typed validation (`SeepagePhysicsConfig`, `SignalTimingConfig`, `ApproachConflictConfig`, `ScenarioConfig`, `SeedPartitionConfig`, `PreferenceWeightConfig`, `validate_runtime_config`). |
 | `src/seepagerl/environment/types.py` | **B2 Env Contract** | Truth-hiding `Observation`, `SignalState`, `RequestedAction`, `ExecutedAction`, `StepOutcome`, `StepResult`, `DecisionRecord`, `EpisodeOutcomeSummary`. |
+| `src/seepagerl/environment/signal.py` | **C2 Signal FSM** | Discrete 1s `SignalAutomaton` owning green/yellow/all-red transitions and `allow_gap_out` minimum green enforcement. |
+| `src/seepagerl/environment/{arrivals,discharge,metrics,observation,simulator}.py` | **C1 Sim Engine** | Modular 1-second `TrafficIntersectionSimulator` separating exogenous arrivals, 3-stage seepage discharge, cohort metrics, and truth-hiding observation builder with isolated RNG streams. |
+| `src/seepagerl/model/{seepage,calibration,validation}.py` | **C3 Calibration/SUMO** | `SeepageClearancePredictor` (`[p10, p50, p90]` uncertainty), `fit_seepage_parameters`, and optional Eclipse SUMO `SL2015` TraCI calibration & closed-loop evaluator. |
 | `src/seepagerl/control/interfaces.py` | **B2 Control Adapter** | Uniform `SignalController` protocol & adapters (`VectorPolicyAdapter`, `HeadlessEnvContractAdapter`). |
+| `src/seepagerl/control/shield.py` | **C2 Legal Shield** | Configuration-driven `LegalPhaseShield` & `ShieldDecision` enforcing conflict groups, clearance lockouts, and green bounds independently of EDF/queues. |
+| `src/seepagerl/control/{features,objectives,fairness,baselines,morl}.py` | **D1-D4 Control** | Observation-only encoders (`E0`, `E1`, `E2`), non-positive `r <= 0` SMDP cost objectives (`heavy_freight_priority`), decoupled `HeuristicEDFScheduler`, baselines (`FIXED`, `WEBSTER`, `QUEUE_PRESSURE_PROXY`, `DQN_E2`), `TabularE0SMDPController`, `PairwiseFRAPSMDPController`, and SHA256-verified fail-closed `V6EdgePolicyController` (`schema 6.0.0`). |
+| `src/seepagerl/analysis/{counterfactual,statistics,figures}.py` | **F1/E3/G2 Analysis** | Conditional counterfactual explanations (`[p10, p50, p90]`), Holm-Bonferroni & training-cluster statistics, and manifest-gated 300-DPI figures. |
+| `src/seepagerl/experiments/{protocol,train,evaluate,manifest,run}.py` | **E1-E2 Harness** | Disjoint train/val/test runner writing immutable `artifacts/runs/<run_id>/` evidence bundles and SHA256 manifests (`python reproduce.py scientific`). |
+| `configs/literature_parameters.json` | **C3 Provenance** | Literature priors (ASCE, IRC:106) and SUMO `SL2015` sublane `vType` specifications (`data/README.md` documents empirical data scope). |
 | `tests/test_three_pillar_core.py` | **Core Verification** | `23`-test `pytest` suite covering invariants, continuation flow, warmup cohort bounds, EDF safety & parity in `EdgeLookupController`, counterfactual margins, persistence, visual AABB zero-overlap, and UI parity. |
 | `tests/test_package_contracts.py` | **B2 Contract Tests** | `4`-test suite verifying fail-fast config validation, observation/truth separation, adapter step mechanics, and EDF parity between `EdgeLookupController` and `DecomposedVectorQLearner`. |
+| `tests/test_signal_automaton.py` | **C2 Automaton Tests** | `15` parametrized tests covering `SignalAutomaton` transitions, macro/live trace parity across modes, gap-out, horizon truncation, zero intergreen, and `WEBSTER` compatibility across `S1..S5`. |
+| `tests/test_legal_shield.py` | **C2 Shield Reachability** | `8` tests running exhaustive BFS reachability over `SignalAutomaton` + `LegalPhaseShield` invariants, fail-closed bounds checking, and EDF independence. |
+| `tests/test_simulator_environment.py` | **C1 Sim Invariants** | `4`-test suite proving RNG stream separation, deterministic replay, idempotent metrics, zero stage double-counting, and horizon boundary safety. |
+| `tests/test_phase_c3_to_f.py` | **C3-F Integration** | `4`-test suite covering seepage parameter fitting, observation isolation, `r <= 0` SMDP objectivity, EDF decoupling, counterfactual identity, manifest/plotting, `V6EdgePolicyController` fail-closed handling, and optional live SUMO Sublane execution. |
 
 ---
 
@@ -92,7 +105,8 @@ $$s_{t,d} = \left( \text{is\_curr}_d, \, b_{T,d}, \, b_{W,d}, \, \text{dom}_d, \
 * $\text{rel\_p}_d \in \{0, 1, 2\}$: Relative PCU queue rank (`0`: $<0.5 \times \max$, `1`: $\ge 0.5 \times \max$, `2`: $\approx \max$).
 
 Paired with 3 competing opponent tuples per leg $p_{t,d,q} = (\text{is\_curr}_d, b_{T,d}, b_{W,d}, \text{opp\_b}_{T,q}, \text{opp\_b}_{W,q})$ using `PAIR_OPP_CLEAR_CUTOFFS = (0.0, 6.0)` ($|\mathcal{S}_{\text{pair}}| = 480$):
-* **Footprint (`models/seepage_vector_qbank.npz`):** `193` populated self-leg keys and `270` populated pair keys (`122,964 B` / `120.1 KB` total; `models/seepage_edge_policy.json` occupies `172,015 B` / `168.0 KB`).
+* **Canonical `v6_sumo_clean` Footprint (`artifacts/runs/v6_sumo_clean/edge_policy_v6.json`, `schema_version = "6.0.0"`):** `194.9 KB` SHA256-verified pure-JSON policy (`balanced`: `153` self / `247` pair; `commuter_priority`: `151` / `250`; `freight_priority`: `151` / `256`; `heavy_freight_priority`: `155` / `242` visited keys plus explicit visited masks eliminating unvisited `0.0` optimism).
+* **Legacy `v5.0.0` Footprint (`models/`):** Preserved frozen (`193` populated self-leg keys, `270` pair keys; `models/seepage_edge_policy.json` occupies `172,015 B` / `168.0 KB`).
 
 ### 3.2 Action Space ($\mathcal{A}$)
 * $|\mathcal{A}| = 12$ protected single-approach adaptive macro-actions (`4` approaches $\times$ `3` Early Gap-Out modes):

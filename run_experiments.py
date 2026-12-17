@@ -136,7 +136,10 @@ class BaselineWebsterController:
         curr_phase = int(state[4]) % 4
         next_phase = (curr_phase + 1) % 4
         g = self.green_ns if next_phase in (0, 2) else self.green_ew
-        g_slot = min(range(len(GREEN_DURATION_OPTIONS)), key=lambda i: abs(GREEN_DURATION_OPTIONS[i] - g))
+        g_slot = next(
+            (i for i, opt in enumerate(GREEN_DURATION_OPTIONS) if opt >= g),
+            len(GREEN_DURATION_OPTIONS) - 1,
+        )
         return next_phase * 3 + g_slot
 
 

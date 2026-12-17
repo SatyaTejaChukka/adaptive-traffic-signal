@@ -102,6 +102,7 @@ class SignalAutomaton:
         self,
         action: Union[int, RequestedAction],
         green_budget_override: Optional[int] = None,
+        allow_gap_out: bool = True,
     ) -> SignalState:
         """Request a configured action and enter clearance or green execution.
 
@@ -120,7 +121,7 @@ class SignalAutomaton:
 
         approach, phase_idx, action_green_budget = self._actions[action_idx]
         mode_idx = action_idx % len(self._mode_specs)
-        min_green, max_green, _, _ = self._mode_specs[mode_idx]
+        min_green, max_green, mode_gap_out, _ = self._mode_specs[mode_idx]
         green_budget = action_green_budget if green_budget_override is None else int(green_budget_override)
         if green_budget > max_green:
             raise ValueError(
@@ -128,12 +129,13 @@ class SignalAutomaton:
             )
         if green_budget < min_green:
             raise ValueError(f"Action {action_idx} green budget is below its configured minimum")
+        effective_min_green = min(min_green, green_budget) if (allow_gap_out and mode_gap_out) else green_budget
 
         switched = phase_idx != self._state.phase_idx
         if switched:
             self._pending_target = (phase_idx, approach)
             self._pending_green_budget = green_budget
-            self._pending_min_green = min_green
+            self._pending_min_green = effective_min_green
             if self.timing.yellow_duration_sec > 0:
                 self._state = replace(
                     self._state,
@@ -162,7 +164,7 @@ class SignalAutomaton:
                 green_rem_sec=green_budget,
                 green_elapsed_sec=0,
                 max_green_sec=green_budget,
-                green_min_sec=min_green,
+                green_min_sec=effective_min_green,
             )
         return self._state
 
