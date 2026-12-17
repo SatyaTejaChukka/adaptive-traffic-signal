@@ -5,10 +5,14 @@ Zero-Retraining Multi-Objective Traffic Signal Control (`Seepage-FRAP-EDF`).
 
 import os
 from pathlib import Path
+import sys
 from typing import Dict, Tuple
 import numpy as np
 
 ROOT_DIR = Path(__file__).resolve().parent
+SRC_DIR = ROOT_DIR / "src"
+if SRC_DIR.is_dir() and str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
 # Operational Mode
 USE_RL = True
