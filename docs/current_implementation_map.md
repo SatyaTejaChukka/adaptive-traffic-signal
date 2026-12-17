@@ -6,9 +6,9 @@
 
 ## 1. End-to-End Decision Loop Trace
 
-Every simulation second and macro-decision flows cleanly through one shared engine (`headless_runner.py:HeadlessTrafficEnv`):
+Every simulation second and macro-decision flows cleanly through one shared engine (`headless_runner.HeadlessTrafficEnv` delegating directly to modular `src/seepagerl/environment/simulator.py:TrafficIntersectionSimulator`):
 
-1. **Observation Extraction (`HeadlessTrafficEnv.get_state_and_telemetry` -> `rl_state.build_seepage_rl_state`):**
+1. **Observation Extraction (`TrafficIntersectionSimulator.get_state_and_telemetry` / `ObservationBuilder` -> `rl_state.build_seepage_rl_state`):**
    - Reads visible queue counts per class `counts_by_app`, current waiting times `extract_max_wait`, and elapsed red timer `self.red_elapsed` using `self.telemetry_params` (allowing blind perturbation tests where simulator truth `self.params != self.telemetry_params`).
    - Computes per-approach clearance estimates `t_clear_by_app` (`compute_seepage_clear_time(..., in_motion=active_platoon_in_motion and app == curr_app)`).
    - Outputs:
@@ -28,8 +28,9 @@ Every simulation second and macro-decision flows cleanly through one shared engi
    - Computes empirical GPI max across profiles: `max_m (w_active^T Q_m)`.
    - Breaks ties deterministically (`best_actions[0]`) when `training=False` so `M4_FULL_PROPOSED` and exported `EdgeLookupController` agree identically aside from 5-decimal JSON rounding.
    - **Unseen State Fallback:** If no leg has been visited (`M4` at eval) or missing from `self_tables` (`EdgeLookupController`), selects an EDF-valid demand-matched fallback and increments `watchdog_fallbacks` cleanly.
-4. **Signal Execution (`HeadlessTrafficEnv.step` or `begin_macro_action` + `tick_one_second`):**
-   - Both execution paths now use the additive `SignalAutomaton` in `src/seepagerl/environment/signal.py` as the transition owner; the legacy phase/color/timer fields are synchronized views for existing callers and rendering.
+4. **Signal Execution (`TrafficIntersectionSimulator.step` or `begin_macro_action` + `tick_one_second`) & Legal Shield (`LegalPhaseShield`):**
+   - Both execution paths use `SignalAutomaton` (`src/seepagerl/environment/signal.py`) as the single transition authority (with `allow_gap_out` enforced directly by the automaton); legacy timer/color fields are read-only synchronized views for existing callers and the Pygame renderer (`simulation.py` performs zero signal transitions).
+   - `LegalPhaseShield` (`src/seepagerl/control/shield.py`) provides an independent fail-closed hardware/conflict legality check wired into `HeadlessEnvContractAdapter.step_contract` without touching queues, waits, or EDF thresholds.
    - Enforces single-approach mutual exclusion: at most 1 of `("North", "East", "South", "West")` discharges per tick.
    - Phase switches insert configured Yellow + All-Red intervals (`3s` + `2s` by default, `0` discharge during intergreen). A pre-episode override is synchronized into the automaton; timing changes after the episode starts raise an error.
    - Same-phase continuations set `continuation = True`, skipping re-application of Stage 2 HV startup lag (`_active_platoon_in_motion = True`).
@@ -51,8 +52,10 @@ Every simulation second and macro-decision flows cleanly through one shared engi
 ### Independent RNG Streams
 | Stream | Owner | Purpose | Action-Independent? |
 | :--- | :--- | :--- | :---: |
-| `self.arrival_rng` | `HeadlessTrafficEnv` | Pre-generates entire episode `(app, class, turn)` arrival schedule & jitter multipliers at `reset()` | Yes (exact CRN across policies) |
-| `self.agent_rng` | `HeadlessTrafficEnv` | Reserved simulator agent interaction seed (`seed + 10000`) | N/A |
+| `self.arrival_rng` | `TrafficIntersectionSimulator` (`arrivals.py`) | Pre-generates entire episode `(app, class, turn)` arrival schedule at `reset()` | Yes (exact CRN across controllers & jitter) |
+| `self.dynamics_rng` | `TrafficIntersectionSimulator` (`arrivals.py`) | Pre-generates stochastic discharge jitter multipliers (`stochastic_jitter > 0`) | Yes (isolated from `arrival_rng`) |
+| `self.observation_rng` | `ObservationBuilder` (`observation.py`) | Reserved isolated stream for noisy detector simulation (`noise=0` default) | Yes |
+| `self.agent_rng` | `TrafficIntersectionSimulator` | Random turn assignment on manual `inject_vehicles()` (`seed + 10000`) | N/A |
 | `self.rng` | `DecomposedVectorQLearner`, `ScalarQLearnerBaseline`, `NumpyDQNBaseline` | Exploration (`epsilon`, UCB tiebreaks) and replay sampling | Yes |
 | `self.rng` (fixed) | `VisualTrafficTracker` / `simulation.py` | Aesthetic sprite/lane tiebreaks when `turn == "straight"` | Render-only |
 
@@ -66,5 +69,5 @@ This hidden-variable list does not mean the legacy policy has realistic detector
 
 ### Abstraction Gaps Tracked Explicitly
 1. Discretized (`360` self / `480` pair) state tuples aggregate continuous vehicle ages, turn mix, and remaining lag credits, creating state aliasing relative to continuous `DQN_BASELINE` (quantified directly in `benchmark_results.csv`: DQN achieves `~0.78s–0.80s` lower delay in `S2/S3`, while Pairwise-FRAP matches or leads in `S1`, `S4`, and `S5`).
-2. `compute_starvation_mask` still mixes empty-leg pruning, wait heuristic masking (`Case A`/`B`), and relaxation (`Case C`). The new signal automaton owns phase/timing transitions, but the EDF override remains in the legacy controller path and has not yet been separated or proven as a constraint.
+2. `LegalPhaseShield` cleanly enforces hardware/conflict legality separately from `_compute_edf_mask_list`, which remains an empirical/heuristic wait scheduler in `rl_agent.py` (scheduled for `D4` separation into `HeuristicEDFScheduler`).
 3. Counterfactual attribution & tipping counts are mathematically exact *with respect to the stored Q-bank and parametric `T_clear` predictor*, rather than claiming field causal certainty.

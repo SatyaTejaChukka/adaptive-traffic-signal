@@ -74,9 +74,15 @@
 | `plot_paper_figures.py` | **Visualization** | Generates 300-DPI PNG + vector PDF figures (`fig1`–`fig6`). |
 | `src/seepagerl/config/schema.py` | **B2 Config Contract** | Fail-fast typed validation (`SeepagePhysicsConfig`, `SignalTimingConfig`, `ApproachConflictConfig`, `ScenarioConfig`, `SeedPartitionConfig`, `PreferenceWeightConfig`, `validate_runtime_config`). |
 | `src/seepagerl/environment/types.py` | **B2 Env Contract** | Truth-hiding `Observation`, `SignalState`, `RequestedAction`, `ExecutedAction`, `StepOutcome`, `StepResult`, `DecisionRecord`, `EpisodeOutcomeSummary`. |
+| `src/seepagerl/environment/signal.py` | **C2 Signal FSM** | Discrete 1s `SignalAutomaton` owning green/yellow/all-red transitions and `allow_gap_out` minimum green enforcement. |
+| `src/seepagerl/environment/{arrivals,discharge,metrics,observation,simulator}.py` | **C1 Sim Engine** | Modular 1-second `TrafficIntersectionSimulator` separating exogenous arrivals, 3-stage seepage discharge, cohort metrics, and truth-hiding observation builder with isolated RNG streams. |
 | `src/seepagerl/control/interfaces.py` | **B2 Control Adapter** | Uniform `SignalController` protocol & adapters (`VectorPolicyAdapter`, `HeadlessEnvContractAdapter`). |
+| `src/seepagerl/control/shield.py` | **C2 Legal Shield** | Configuration-driven `LegalPhaseShield` & `ShieldDecision` enforcing conflict groups, clearance lockouts, and green bounds independently of EDF/queues. |
 | `tests/test_three_pillar_core.py` | **Core Verification** | `23`-test `pytest` suite covering invariants, continuation flow, warmup cohort bounds, EDF safety & parity in `EdgeLookupController`, counterfactual margins, persistence, visual AABB zero-overlap, and UI parity. |
 | `tests/test_package_contracts.py` | **B2 Contract Tests** | `4`-test suite verifying fail-fast config validation, observation/truth separation, adapter step mechanics, and EDF parity between `EdgeLookupController` and `DecomposedVectorQLearner`. |
+| `tests/test_signal_automaton.py` | **C2 Automaton Tests** | `15` parametrized tests covering `SignalAutomaton` transitions, macro/live trace parity across modes, gap-out, horizon truncation, zero intergreen, and `WEBSTER` compatibility across `S1..S5`. |
+| `tests/test_legal_shield.py` | **C2 Shield Reachability** | `8` tests running exhaustive BFS reachability over `SignalAutomaton` + `LegalPhaseShield` invariants, fail-closed bounds checking, and EDF independence. |
+| `tests/test_simulator_environment.py` | **C1 Sim Invariants** | `4`-test suite proving RNG stream separation, deterministic replay, idempotent metrics, zero stage double-counting, and horizon boundary safety. |
 
 ---
 
