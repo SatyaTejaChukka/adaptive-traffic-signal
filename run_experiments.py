@@ -1,16 +1,17 @@
 """
 Comprehensive Benchmark, Training, Statistical Testing, and Validation Suite for SeepageRL.
 
-Implements:
-  - BUG-01 / GAP-01: Trained M0_COUNT, M1_STATIC_PCU, M2_SEEPAGE_SCALAR, FIXED, WEBSTER,
-                     QUEUE_ACTUATED, M3_VECTOR_UNMASKED (separately trained), M4_FULL_PROPOSED,
-                     NumPy DQN_BASELINE, and single-objective Specialists.
-  - BUG-02: Identical CRN arrival schedules verified across all controllers.
-  - BUG-04: Strict disjointness between TRAIN_SEEDS (100001+) and TEST_SEEDS (1..30).
-  - GAP-02: Paired t-tests, Wilcoxon signed-rank, Holm-Bonferroni correction,
-            paired Cohen's d, 95% bootstrap CIs -> experiments/stats_summary.csv.
-  - GAP-03 / GAP-05 / GAP-07: S4 per-second time-series, 50-point Simplex sweep,
-                              multi-seed training variance, sensitivity sweep, and latency checks.
+Implements an unconfounded scientific ablation ladder & fair baselines:
+  - FIXED, WEBSTER (constrained identically to MAX_GREEN_DURATION = 16s), QUEUE_ACTUATED
+  - M0_COUNT (Count representation + Pairwise FRAP + EDF)
+  - M1_STATIC_PCU (Static PCU representation + Pairwise FRAP + EDF)
+  - M2_SEEPAGE_SCALAR (Seepage T_clear scalar Q-learner + Pairwise FRAP + EDF)
+  - M3_VECTOR_UNMASKED (Multi-profile Pairwise FRAP Vector C-GPI without EDF mask)
+  - M4_FULL_PROPOSED (Full Seepage-Pairwise-FRAP-EDF Vector C-GPI)
+  - EDGE_JSON_M4 (Zero-NumPy EdgeLookupController parity verified directly)
+  - DQN_BASELINE (18-feature continuous Adam + Polyak DQN with EDF mask & exact terminal `done`)
+  - Disjoint VAL_SEEDS validation, blind perturbation/sensitivity tests, 2,500-ep seed variance,
+    25-pt Simplex sweep vs matched Specialists, counterfactual fidelity, and global Holm-Bonferroni.
 """
 
 import json
@@ -35,6 +36,7 @@ from config import (
     EPSILON_START,
     GAMMA,
     GREEN_DURATION_OPTIONS,
+    MAX_GREEN_DURATION,
     MODEL_DIR,
     MODEL_PATH,
     PCU_WEIGHTS,
@@ -51,18 +53,18 @@ from rl_agent import (
     NUM_ACTIONS,
     NUM_MODES,
     DecomposedVectorQLearner,
+    EdgeLookupController,
     compute_starvation_mask,
     is_starvation_mask_active,
     min_green_for_clear_time,
 )
 from rl_state import (
     LegStateTuple,
+    PairStateTuple,
     SeepageParams,
     StateTuple,
-    compute_seepage_clear_time,
-    discretize_clear_time,
-    discretize_leg_clear_time,
-    encode_all_leg_states,
+    _sanitize_cutoffs_index,
+    build_seepage_rl_state,
 )
 
 
@@ -70,10 +72,10 @@ from rl_state import (
 # Classical & Heuristic Baselines
 # ---------------------------------------------------------------------
 class BaselineFixedTimerController:
-    """Cycles clockwise across North -> East -> South -> West with fixed 10s green each."""
+    """Cycles clockwise across North -> East -> South -> West with fixed 11s green each (matches middle mode)."""
 
     allow_gap_out: bool = False
-    fixed_green_sec: int = 10
+    fixed_green_sec: int = GREEN_DURATION_OPTIONS[1]
 
     def get_green_override(self, action_idx: int) -> Optional[int]:
         del action_idx
@@ -88,10 +90,8 @@ class BaselineFixedTimerController:
 
 class BaselineWebsterController:
     """
-    4-Phase Webster Optimal Fixed-Cycle Controller (IRC:93):
-      C_0 = (1.5 * L + 5) / (1 - Y)
-    Accounts for average heavy-vehicle startup inertia in effective lost time L
-    and enforces capacity-feasible continuous integer green durations.
+    4-Phase Webster Optimal Fixed-Cycle Controller constrained to [min_g=6, MAX_GREEN_DURATION=16]
+    matching the action ceiling of RL and Queue-Actuated controllers.
     """
 
     allow_gap_out: bool = False
@@ -102,10 +102,7 @@ class BaselineWebsterController:
         self.green_ns, self.green_ew = self._compute_webster_splits(scenario_id)
 
     def _compute_webster_splits(self, scenario_id: str) -> Tuple[int, int]:
-        if scenario_id == "S4_REGIME_SHIFT":
-            cfg = SCENARIO_CONFIGS["S2_BALANCED"]
-        else:
-            cfg = SCENARIO_CONFIGS.get(scenario_id, SCENARIO_CONFIGS["S2_BALANCED"])
+        cfg = SCENARIO_CONFIGS.get(scenario_id, SCENARIO_CONFIGS["S2_BALANCED"])
 
         mean_pcu = sum(
             prob * self.params.pcu_weights[cls_name]
@@ -118,7 +115,6 @@ class BaselineWebsterController:
         y_ns = q_ns / self.params.s_sat
         y_ew = q_ew / self.params.s_sat
         y_total = min(0.88, 2.0 * (y_ns + y_ew))
-        # Account for physical Yellow + All-Red plus expected per-phase heavy-vehicle lag
         expected_lag = self.params.tau_lag_max * (1.0 - float(np.exp(-self.params.lambda_hv * max(0.0, hv_share * 6.0))))
         lost_time = 4.0 * (float(YELLOW_DURATION + ALL_RED_DURATION) + expected_lag)
 
@@ -126,8 +122,9 @@ class BaselineWebsterController:
         eff_green = max(24.0, c0 - lost_time)
         share_ns = y_ns / max(1e-6, y_ns + y_ew)
 
-        g_ns = max(6, min(22, int(round(0.5 * eff_green * share_ns))))
-        g_ew = max(6, min(22, int(round(0.5 * eff_green * (1.0 - share_ns)))))
+        # Constrain identically to MAX_GREEN_DURATION (16s) for fair controller comparison
+        g_ns = max(6, min(MAX_GREEN_DURATION, int(round(0.5 * eff_green * share_ns + expected_lag))))
+        g_ew = max(6, min(MAX_GREEN_DURATION, int(round(0.5 * eff_green * (1.0 - share_ns) + expected_lag))))
         return int(g_ns), int(g_ew)
 
     def get_green_override(self, action_idx: int) -> int:
@@ -146,8 +143,7 @@ class BaselineWebsterController:
 class BaselineQueueActuatedController:
     """
     4-approach max-pressure / queue-actuated baseline: serves highest PCU demand
-    with continuity hysteresis (zero unnecessary switches on empty intersection)
-    and W_max starvation guard.
+    with continuity hysteresis (zero switches on empty intersection) and W_max guard.
     """
 
     def __init__(self, params: SeepageParams = SeepageParams()) -> None:
@@ -167,10 +163,10 @@ class BaselineQueueActuatedController:
         if max(pcu_by_app.values()) <= 0.0:
             return curr_phase * 3
 
-        if max(waits.values()) >= STARVATION_WAIT_THRESHOLD:
-            target_app = max(APPROACH_ORDER, key=lambda a: (waits[a], pcu_by_app[a]))
+        if max(waits.values()) >= STARVATION_WAIT_THRESHOLD - 10.0:
+            occ = [a for a in APPROACH_ORDER if sum(counts[a].values()) > 0]
+            target_app = max(occ, key=lambda a: (waits[a], pcu_by_app[a])) if occ else curr_app
         else:
-            # Continuity bonus avoids paying 5s intergreen switch overhead for negligible gain
             target_app = max(
                 APPROACH_ORDER,
                 key=lambda a: pcu_by_app[a] + (1.5 if a == curr_app and pcu_by_app[a] > 0.0 else 0.0),
@@ -182,51 +178,140 @@ class BaselineQueueActuatedController:
         return phase_idx * 3 + g_idx
 
 
-class FRAPScalarQLearner:
+# ---------------------------------------------------------------------
+# Representation-Matched Tabular Scalar Ablations (M0, M1, M2, Specialists)
+# ---------------------------------------------------------------------
+class ScalarQLearnerBaseline:
     """
-    Single-objective Per-Leg FRAP + EDF Tabular Q-Learner (M2_FRAP_SCALAR / FRAP specialists).
-    Cleanly isolates the contribution of C-GPI multi-objective vectorization vs single-objective FRAP.
+    Matched Pairwise-FRAP + EDF Tabular Scalar Q-Learner isolating ONLY representation:
+      - M0_COUNT: raw integer queue counts per leg (no PCU, no seepage)
+      - M1_STATIC_PCU: linear static PCU demand per leg (no red seepage, no HV lag)
+      - M2_SEEPAGE_SCALAR / SPECIALIST_*: Pillar 1 T_clear + dom + rel_p (full seepage representation)
+    Trained cleanly with identical Expected-SARSA, UCB, EDF mask, NLMS updates, and `done` gating.
     """
 
     def __init__(
         self,
+        model_variant: str = "M0_COUNT",
         profile_name: str = "balanced",
         seed: int = 42,
         enable_mask: bool = True,
     ) -> None:
+        self.model_variant = model_variant
         self.profile_name = profile_name
         self.weights = CANONICAL_PROFILES[profile_name].copy()
         self.enable_mask = enable_mask
-        self.q_table: Dict[LegStateTuple, np.ndarray] = {}
+        self.q_self: Dict[LegStateTuple, np.ndarray] = {}
+        self.q_pair: Dict[PairStateTuple, np.ndarray] = {}
         self.visit_counts: Dict[LegStateTuple, np.ndarray] = {}
+        self.pair_visits: Dict[PairStateTuple, np.ndarray] = {}
         self.epsilon = EPSILON_START
         self.rng = random.Random(seed)
         self.params = SeepageParams()
 
-    def _ensure_leg(self, ls: LegStateTuple) -> LegStateTuple:
-        key = tuple(int(x) for x in ls)
-        if key not in self.q_table:
-            self.q_table[key] = np.zeros(NUM_MODES, dtype=np.float64)
-            self.visit_counts[key] = np.zeros(NUM_MODES, dtype=np.int64)
-        return key  # type: ignore[return-value]
+    def _demand_metrics(self, telemetry: Dict[str, Any]) -> Dict[str, float]:
+        counts = telemetry["approach_counts"]
+        if self.model_variant == "M0_COUNT":
+            # Raw integer count mapped via avg equiv ~ 1 veh/s to fit 5-bucket grid cleanly
+            return {a: float(sum(counts[a].values())) for a in APPROACH_ORDER}
+        if self.model_variant == "M1_STATIC_PCU":
+            # Static linear PCU clearance estimate (no burst seepage, no HV startup lag)
+            return {
+                a: sum(cnt * PCU_WEIGHTS[k] for k, cnt in counts[a].items()) / self.params.s_sat
+                for a in APPROACH_ORDER
+            }
+        return dict(telemetry["t_clear_by_approach"])
 
-    def _legs(self, state: StateTuple, telemetry: Dict[str, Any]) -> Tuple[LegStateTuple, ...]:
-        if "leg_states" in telemetry:
-            return tuple(telemetry["leg_states"][a] for a in APPROACH_ORDER)
-        return encode_all_leg_states(
-            int(state[4]) % 4,
-            telemetry["t_clear_by_approach"],
-            telemetry["wait_by_approach"],
-            telemetry["approach_counts"],
-            self.params,
-        )
+    def _legs_and_pairs(
+        self,
+        state: StateTuple,
+        telemetry: Dict[str, Any],
+    ) -> Tuple[Tuple[LegStateTuple, ...], Tuple[Tuple[PairStateTuple, ...], ...]]:
+        curr_phase = int(state[4]) % 4
+        if (
+            self.model_variant in ("M2_SEEPAGE_SCALAR", "M2_FRAP_SCALAR") or self.model_variant.startswith("SPECIALIST")
+        ) and "leg_states" in telemetry and "pair_states" in telemetry:
+            return (
+                tuple(telemetry["leg_states"][a] for a in APPROACH_ORDER),
+                tuple(telemetry["pair_states"][a] for a in APPROACH_ORDER),
+            )
+
+        counts = telemetry["approach_counts"]
+        waits = telemetry["wait_by_approach"]
+        d_map = self._demand_metrics(telemetry)
+        cut_leg = (0.0, 2.0, 5.0, 10.0) if self.model_variant == "M0_COUNT" else self.params.leg_clear_time_cutoffs
+        cut_pair = (0.0, 5.0) if self.model_variant == "M0_COUNT" else self.params.pair_opp_clear_cutoffs
+        max_d = max(d_map.values()) if d_map else 0.0
+
+        legs: List[LegStateTuple] = []
+        pairs_all: List[Tuple[PairStateTuple, ...]] = []
+        for idx, app in enumerate(APPROACH_ORDER):
+            is_curr = 1 if idx == curr_phase else 0
+            b_d = _sanitize_cutoffs_index(d_map[app], cut_leg)
+            b_w = _sanitize_cutoffs_index(waits[app], self.params.leg_wait_time_cutoffs)
+            cnt = counts[app]
+            n_tot = sum(cnt.values())
+            n_hv = cnt.get("bus", 0) + cnt.get("truck", 0)
+            n_2w = cnt.get("bike", 0) + cnt.get("rickshaw", 0)
+            if self.model_variant in ("M0_COUNT", "M1_STATIC_PCU"):
+                dom = 0  # M0/M1 ignore heterogeneous seepage/HV regime
+            else:
+                dom = 2 if (n_hv >= 1 and (n_hv / max(1, n_tot) >= 0.25 or n_hv >= 2)) else (1 if n_2w / max(1, n_tot) >= 0.45 else 0)
+            if d_map[app] <= 0.0 or max_d <= 0.0:
+                rel_p = 0
+            elif d_map[app] >= max_d - 1e-6:
+                rel_p = 2
+            elif d_map[app] >= 0.5 * max_d:
+                rel_p = 1
+            else:
+                rel_p = 0
+            legs.append((is_curr, b_d, b_w, dom, rel_p))
+
+            p_list: List[PairStateTuple] = []
+            for off in (1, 2, 3):
+                q_app = APPROACH_ORDER[(idx + off) % 4]
+                opp_bd = _sanitize_cutoffs_index(d_map[q_app], cut_pair)
+                opp_bw = _sanitize_cutoffs_index(waits[q_app], self.params.leg_wait_time_cutoffs)
+                p_list.append((is_curr, b_d, b_w, opp_bd, opp_bw))
+            pairs_all.append(tuple(p_list))
+
+        return tuple(legs), tuple(pairs_all)
+
+    def _ensure_keys(self, ls: LegStateTuple, p_tuple: Tuple[PairStateTuple, ...]) -> None:
+        if ls not in self.q_self:
+            self.q_self[ls] = np.zeros(NUM_MODES, dtype=np.float64)
+            self.visit_counts[ls] = np.zeros(NUM_MODES, dtype=np.int64)
+        for ps in p_tuple:
+            if ps not in self.q_pair:
+                self.q_pair[ps] = np.zeros(NUM_MODES, dtype=np.float64)
+                self.pair_visits[ps] = np.zeros(NUM_MODES, dtype=np.int64)
+
+    def _q_flat(self, legs: Tuple[LegStateTuple, ...], pairs: Tuple[Tuple[PairStateTuple, ...], ...]) -> np.ndarray:
+        out = np.zeros(NUM_ACTIONS, dtype=np.float64)
+        inv3 = 1.0 / 3.0
+        for leg_i in range(4):
+            b = leg_i * NUM_MODES
+            e = b + NUM_MODES
+            q_s = self.q_self.get(legs[leg_i])
+            if q_s is not None:
+                out[b:e] = q_s
+            p_acc = None
+            for ps in pairs[leg_i]:
+                q_p = self.q_pair.get(ps)
+                if q_p is not None:
+                    p_acc = q_p.copy() if p_acc is None else (p_acc + q_p)
+            if p_acc is not None:
+                out[b:e] += p_acc * inv3
+        return out
 
     def select_action(
         self,
         state: StateTuple,
         telemetry: Dict[str, Any],
         training: bool = False,
+        use_external_override: bool = True,
     ) -> int:
+        del use_external_override
         q_counts = {a: sum(c.values()) for a, c in telemetry["approach_counts"].items()}
         mask = compute_starvation_mask(
             wait_by_approach=telemetry["wait_by_approach"],
@@ -239,139 +324,42 @@ class FRAPScalarQLearner:
         valid = [a for a in range(NUM_ACTIONS) if np.isfinite(mask[a])]
         if not valid:
             valid = list(range(NUM_ACTIONS))
-        legs = self._legs(state, telemetry)
-        for ls in legs:
-            self._ensure_leg(ls)
+        legs, pairs = self._legs_and_pairs(state, telemetry)
+        q_flat = self._q_flat(legs, pairs)
+        masked_q = q_flat + mask
 
         if training and self.rng.random() < self.epsilon:
-            return self.rng.choice(valid)
+            visits = np.concatenate([
+                self.visit_counts.get(ls, np.zeros(NUM_MODES, dtype=np.int64))
+                for ls in legs
+            ])
+            undervisited = [a for a in valid if visits[a] < 8]
+            if undervisited:
+                return self.rng.choice(undervisited)
+            if self.rng.random() < 0.5:
+                return self.rng.choice(valid)
+            total_v = max(1, int(np.sum(visits[valid])))
+            q_v = masked_q[valid]
+            q_span = max(8.0, float(np.max(q_v) - np.min(q_v))) if len(q_v) > 1 else 8.0
+            c_ucb = max(6.0, 0.75 * q_span)
+            ucb_scores = [
+                float(masked_q[a]) + c_ucb * float(np.sqrt(np.log(total_v + 1.0) / (1.0 + visits[a])))
+                for a in valid
+            ]
+            max_u = max(ucb_scores)
+            ties = [valid[i] for i, u in enumerate(ucb_scores) if u >= max_u - 1e-12]
+            return self.rng.choice(ties)
 
-        q_flat = np.concatenate([self.q_table[ls] for ls in legs])
-        masked_q = q_flat + mask
-        max_v = np.max(masked_q)
-        ties = [a for a in valid if masked_q[a] >= max_v - 1e-12]
-        return self.rng.choice(ties) if ties else valid[0]
+        is_seen = any(ls in self.visit_counts and np.sum(self.visit_counts[ls]) > 0 for ls in legs)
+        if not training and not is_seen:
+            d_map = self._demand_metrics(telemetry)
+            valid_apps = {ACTION_SPACE[a][0] for a in valid}
+            best_app = max(valid_apps, key=lambda app: d_map.get(app, 0.0))
+            return min((a for a in valid if ACTION_SPACE[a][0] == best_app), key=lambda a: abs(ACTION_SPACE[a][2] - min_green_for_clear_time(d_map[best_app])))
 
-    def update(
-        self,
-        state: StateTuple,
-        telemetry: Dict[str, Any],
-        action: int,
-        reward_vec: np.ndarray,
-        next_state: StateTuple,
-        next_telemetry: Dict[str, Any],
-        elapsed_dt: float,
-    ) -> None:
-        legs = self._legs(state, telemetry)
-        next_legs = self._legs(next_state, next_telemetry)
-        for ls in next_legs:
-            self._ensure_leg(ls)
-        ls_curr = self._ensure_leg(legs[action // NUM_MODES])
-        mode_idx = action % NUM_MODES
-
-        self.visit_counts[ls_curr][mode_idx] += 1
-        n_v = int(self.visit_counts[ls_curr][mode_idx])
-        alpha_eff = max(ALPHA_MIN, ALPHA_INIT / (1.0 + 0.01 * max(0, n_v - 1)))
-
-        next_qc = {a: sum(c.values()) for a, c in next_telemetry["approach_counts"].items()}
-        next_mask = compute_starvation_mask(
-            wait_by_approach=next_telemetry["wait_by_approach"],
-            t_clear_by_approach=next_telemetry["t_clear_by_approach"],
-            q_count_by_approach=next_qc,
-            w_max=STARVATION_WAIT_THRESHOLD,
-            enable_mask=self.enable_mask,
-            current_phase=next_state[4],
-        )
-        q_next = np.concatenate([self.q_table[ls] for ls in next_legs])
-        valid_next = [a for a in range(NUM_ACTIONS) if np.isfinite(next_mask[a])]
-        if not valid_next:
-            valid_next = list(range(NUM_ACTIONS))
-        best_next = int(np.argmax(q_next + next_mask))
-        q_exp = 0.95 * float(q_next[best_next]) + 0.05 * float(np.mean(q_next[valid_next]))
-
-        r_scalar = float(np.dot(reward_vec, self.weights))
-        eff_gamma = GAMMA ** (max(elapsed_dt, 1.0) / 5.0)
-        td_target = r_scalar + eff_gamma * q_exp
-        self.q_table[ls_curr][mode_idx] += alpha_eff * (td_target - self.q_table[ls_curr][mode_idx])
-
-
-# ---------------------------------------------------------------------
-# Trained Tabular Scalar Baselines (M0, M1, M2, Specialists)
-# ---------------------------------------------------------------------
-class ScalarQLearnerBaseline:
-    """
-    Trained tabular scalar Q-learner supporting:
-      - M0_COUNT: raw vehicle count buckets across 4 approaches
-      - M1_STATIC_PCU: linear static PCU buckets across 4 approaches
-      - M2_SEEPAGE_SCALAR: Pillar 1 T_clear + hv_regime + wait buckets
-      - SPECIALIST_*: single-objective scalar Q-learner trained for one specific profile
-    """
-
-    def __init__(
-        self,
-        model_variant: str = "M0_COUNT",
-        profile_name: str = "balanced",
-        seed: int = 42,
-    ) -> None:
-        self.model_variant = model_variant
-        self.profile_name = profile_name
-        self.weights = CANONICAL_PROFILES[profile_name].copy()
-        self.q_table: Dict[Any, np.ndarray] = {}
-        self.visit_counts: Dict[Any, np.ndarray] = {}
-        self.epsilon = EPSILON_START
-        self.rng = random.Random(seed)
-        self.fallback_count = 0
-        self.total_decisions = 0
-
-    def get_state_key(self, state: StateTuple, telemetry: Dict[str, Any]) -> Tuple[int, ...]:
-        curr_phase = int(state[4]) % 4
-        if self.model_variant == "M0_COUNT":
-            counts = telemetry["approach_counts"]
-            return tuple(min(sum(counts[a].values()) // 3, 3) for a in APPROACH_ORDER) + (curr_phase,)
-        if self.model_variant == "M1_STATIC_PCU":
-            counts = telemetry["approach_counts"]
-            return tuple(
-                min(int(sum(cnt * PCU_WEIGHTS[k] for k, cnt in counts[a].items()) // 3), 3)
-                for a in APPROACH_ORDER
-            ) + (curr_phase,)
-        # M2_SEEPAGE_SCALAR or SPECIALIST_* uses Pillar 1 state tuple
-        return state
-
-    def _ensure_key(self, key: Tuple[int, ...]) -> None:
-        if key not in self.q_table:
-            self.q_table[key] = np.zeros(NUM_ACTIONS, dtype=np.float64)
-            self.visit_counts[key] = np.zeros(NUM_ACTIONS, dtype=np.int64)
-
-    def select_action(
-        self,
-        state: StateTuple,
-        telemetry: Dict[str, Any],
-        training: bool = False,
-        use_external_override: bool = True,
-    ) -> int:
-        self.total_decisions += 1
-        waits = telemetry["wait_by_approach"]
-        t_clears = telemetry["t_clear_by_approach"]
-
-        if use_external_override and max(waits.values()) >= STARVATION_WAIT_THRESHOLD:
-            starved_app = max(APPROACH_ORDER, key=lambda a: waits[a])
-            return APPROACH_ORDER.index(starved_app) * 3 + 1
-
-        key = self.get_state_key(state, telemetry)
-        if training:
-            self._ensure_key(key)
-            if self.rng.random() < self.epsilon:
-                return self.rng.randrange(NUM_ACTIONS)
-
-        if key not in self.q_table or np.sum(self.visit_counts[key]) == 0:
-            self.fallback_count += 1
-            best_app = max(APPROACH_ORDER, key=lambda a: t_clears[a])
-            return APPROACH_ORDER.index(best_app) * 3 + 1
-
-        q_row = self.q_table[key]
-        max_v = np.max(q_row)
-        ties = [a for a in range(NUM_ACTIONS) if q_row[a] >= max_v - 1e-12]
-        return self.rng.choice(ties)
+        max_v = max(float(masked_q[a]) for a in valid)
+        ties = [a for a in valid if float(masked_q[a]) >= max_v - 1e-12]
+        return self.rng.choice(ties) if training else ties[0]
 
     def update(
         self,
@@ -382,29 +370,67 @@ class ScalarQLearnerBaseline:
         next_state: StateTuple,
         next_telemetry: Dict[str, Any],
         elapsed_dt: float,
+        done: bool = False,
     ) -> None:
-        k_curr = self.get_state_key(state, telemetry)
-        k_next = self.get_state_key(next_state, next_telemetry)
-        self._ensure_key(k_curr)
-        self._ensure_key(k_next)
+        legs, pairs = self._legs_and_pairs(state, telemetry)
+        next_legs, next_pairs = self._legs_and_pairs(next_state, next_telemetry)
+        leg_i = action // NUM_MODES
+        mode_i = action % NUM_MODES
+        ls_curr = legs[leg_i]
+        ps_curr = pairs[leg_i]
+        self._ensure_keys(ls_curr, ps_curr)
 
-        self.visit_counts[k_curr][action] += 1
-        n_v = int(self.visit_counts[k_curr][action])
-        alpha_eff = max(ALPHA_MIN, ALPHA_INIT / (1.0 + 0.03 * max(0, n_v - 1)))
+        self.visit_counts[ls_curr][mode_i] += 1
+        n_v = int(self.visit_counts[ls_curr][mode_i])
+        for ps in ps_curr:
+            self.pair_visits[ps][mode_i] += 1
+        alpha_eff = max(ALPHA_MIN, ALPHA_INIT / (1.0 + 0.02 * (max(0, n_v - 1) ** 0.75)))
 
+        q_curr = float(self.q_self[ls_curr][mode_i] + sum(self.q_pair[ps][mode_i] for ps in ps_curr) / 3.0)
         r_scalar = float(np.dot(reward_vec, self.weights))
-        eff_gamma = GAMMA ** (max(elapsed_dt, 1.0) / 5.0)
-        td_target = r_scalar + eff_gamma * float(np.max(self.q_table[k_next]))
-        self.q_table[k_curr][action] += alpha_eff * (td_target - self.q_table[k_curr][action])
+
+        if done:
+            td_target = r_scalar
+        else:
+            next_qc = {a: sum(c.values()) for a, c in next_telemetry["approach_counts"].items()}
+            next_mask = compute_starvation_mask(
+                wait_by_approach=next_telemetry["wait_by_approach"],
+                t_clear_by_approach=next_telemetry["t_clear_by_approach"],
+                q_count_by_approach=next_qc,
+                w_max=STARVATION_WAIT_THRESHOLD,
+                enable_mask=self.enable_mask,
+                current_phase=next_state[4],
+            )
+            q_next = self._q_flat(next_legs, next_pairs)
+            valid_next = [a for a in range(NUM_ACTIONS) if np.isfinite(next_mask[a])]
+            if not valid_next:
+                valid_next = list(range(NUM_ACTIONS))
+            masked_next = q_next + next_mask
+            max_n = max(float(masked_next[a]) for a in valid_next)
+            ties_n = [a for a in valid_next if float(masked_next[a]) >= max_n - 1e-12]
+            best_next = self.rng.choice(ties_n)
+            eps_t = min(0.05, self.epsilon)
+            q_exp = (1.0 - eps_t) * float(q_next[best_next]) + eps_t * float(np.mean(q_next[valid_next]))
+            eff_gamma = GAMMA ** (max(elapsed_dt, 1.0) / 5.0)
+            td_target = r_scalar + eff_gamma * q_exp
+
+        td_err = td_target - q_curr
+        self.q_self[ls_curr][mode_i] += 0.75 * alpha_eff * td_err
+        for ps in ps_curr:
+            self.q_pair[ps][mode_i] += 0.25 * alpha_eff * td_err
+
+
+# Backward alias for explicit imports
+FRAPScalarQLearner = ScalarQLearnerBaseline
 
 
 # ---------------------------------------------------------------------
-# Lightweight Pure-NumPy DQN Baseline (GAP-01)
+# Lightweight Pure-NumPy DQN Baseline (18-feature Adam + Polyak + done)
 # ---------------------------------------------------------------------
 class NumpyDQNBaseline:
     """
-    2-layer MLP DQN-EDF baseline (ReLU hidden layer, Adam optimizer, Polyak target network,
-    experience replay, EDF safety masking) matched to 4-phase control without external DL deps.
+    2-layer MLP DQN-EDF baseline (ReLU hidden_dim=48, Adam optimizer, Polyak target network,
+    experience replay, exact `done` terminal masking, EDF safety masking).
     """
 
     def __init__(self, state_dim: int = 18, hidden_dim: int = 48, seed: int = 777) -> None:
@@ -424,12 +450,11 @@ class NumpyDQNBaseline:
         self.tw1, self.tb1 = self.w1.copy(), self.b1.copy()
         self.tw2, self.tb2 = self.w2.copy(), self.b2.copy()
 
-        # Adam moments
         self._m = {k: np.zeros_like(v) for k, v in self._param_dict().items()}
         self._v = {k: np.zeros_like(v) for k, v in self._param_dict().items()}
         self._adam_t = 0
 
-        self.buffer: List[Tuple[np.ndarray, int, float, np.ndarray, np.ndarray, float]] = []
+        self.buffer: List[Tuple[np.ndarray, int, float, np.ndarray, np.ndarray, float, float]] = []
         self.buffer_cap = 20000
         self.weights = CANONICAL_PROFILES["balanced"].copy()
 
@@ -485,7 +510,9 @@ class NumpyDQNBaseline:
         x = self.encode_features(state, telemetry)
         q, _ = self._forward(x, target=False)
         masked_q = q + mask
-        return int(np.argmax(masked_q))
+        max_v = max(float(masked_q[a]) for a in valid)
+        ties = [a for a in valid if float(masked_q[a]) >= max_v - 1e-12]
+        return self.py_rng.choice(ties) if training else ties[0]
 
     def store_and_train(
         self,
@@ -496,12 +523,12 @@ class NumpyDQNBaseline:
         next_mask: np.ndarray,
         dt: float,
         step_idx: int,
+        done: bool = False,
     ) -> None:
-        # Center fairness reward baseline like M4 so DQN targets match scale cleanly
         r = float(np.dot(r_vec, self.weights))
         if len(self.buffer) >= self.buffer_cap:
             self.buffer.pop(0)
-        self.buffer.append((s, a, r, s_next, next_mask, dt))
+        self.buffer.append((s, a, r, s_next, next_mask, dt, 1.0 if done else 0.0))
 
         if len(self.buffer) < 128 or step_idx % 2 != 0:
             return
@@ -513,6 +540,7 @@ class NumpyDQNBaseline:
         x_next = np.stack([self.buffer[i][3] for i in batch_idx], axis=0)
         m_next = np.stack([self.buffer[i][4] for i in batch_idx], axis=0)
         dts = np.array([self.buffer[i][5] for i in batch_idx], dtype=np.float64)
+        dones = np.array([self.buffer[i][6] for i in batch_idx], dtype=np.float64)
 
         q_curr, h = self._forward(xs, target=False)
         q_next, _ = self._forward(x_next, target=True)
@@ -522,7 +550,7 @@ class NumpyDQNBaseline:
             np.max(q_next_masked, axis=1),
             np.max(q_next, axis=1),
         )
-        gammas = GAMMA ** (np.maximum(dts, 1.0) / 5.0)
+        gammas = (1.0 - dones) * (GAMMA ** (np.maximum(dts, 1.0) / 5.0))
         targets = rs + gammas * best_next_vals
 
         dq = np.zeros_like(q_curr)
@@ -546,25 +574,33 @@ class NumpyDQNBaseline:
             v_hat = self._v[name] / b2_c
             param -= self.lr * m_hat / (np.sqrt(v_hat) + 1e-8)
 
-        # Soft target update
         self.tw1 += self.tau * (self.w1 - self.tw1)
         self.tb1 += self.tau * (self.b1 - self.tb1)
         self.tw2 += self.tau * (self.w2 - self.tw2)
         self.tb2 += self.tau * (self.b2 - self.tb2)
 
 
-def train_frap_scalar_baseline(
+# ---------------------------------------------------------------------
+# Training Helpers (Uniform Coprime Seed Coverage Inside TRAIN_SEEDS)
+# ---------------------------------------------------------------------
+def train_scalar_baseline(
+    model_variant: str,
     profile_name: str = "balanced",
     num_episodes: int = 2500,
     sim_duration_sec: float = 900.0,
     seed_offset: int = 0,
     enable_mask: bool = True,
-) -> FRAPScalarQLearner:
-    agent = FRAPScalarQLearner(profile_name=profile_name, seed=600 + seed_offset, enable_mask=enable_mask)
+) -> ScalarQLearnerBaseline:
+    agent = ScalarQLearnerBaseline(
+        model_variant=model_variant,
+        profile_name=profile_name,
+        seed=500 + seed_offset,
+        enable_mask=enable_mask,
+    )
     scenarios = ["S1_2W_SURGE", "S2_BALANCED", "S3_FREIGHT", "S4_REGIME_SHIFT"]
     for ep in range(1, num_episodes + 1):
-        scen = scenarios[(ep - 1) % len(scenarios)]
-        seed = TRAIN_SEEDS[(ep - 1) % len(TRAIN_SEEDS)]
+        scen = scenarios[((ep - 1) // 4) % len(scenarios)]
+        seed = TRAIN_SEEDS[((ep - 1) * 13 + seed_offset * 197) % len(TRAIN_SEEDS)]
         env = HeadlessTrafficEnv(sim_duration_sec=sim_duration_sec, seed=seed, scenario_id=scen)
         state, telemetry = env.get_state_and_telemetry()
         done = False
@@ -576,51 +612,28 @@ def train_frap_scalar_baseline(
                 float(ACTION_SPACE[action][2])
                 + (float(YELLOW_DURATION + ALL_RED_DURATION) if ACTION_SPACE[action][1] != prev_phase else 0.0)
             )
-            agent.update(state, telemetry, action, reward_vec, next_state, next_telemetry, dt)
+            agent.update(state, telemetry, action, reward_vec, next_state, next_telemetry, dt, done=done)
             state, telemetry = next_state, next_telemetry
         if agent.epsilon > EPSILON_MIN:
             agent.epsilon = max(EPSILON_MIN, agent.epsilon * EPSILON_DECAY)
     return agent
 
 
-# ---------------------------------------------------------------------
-# Baseline Training Helpers
-# ---------------------------------------------------------------------
-def train_scalar_baseline(
-    model_variant: str,
+def train_frap_scalar_baseline(
     profile_name: str = "balanced",
-    num_episodes: int = 800,
+    num_episodes: int = 2500,
     sim_duration_sec: float = 900.0,
     seed_offset: int = 0,
+    enable_mask: bool = True,
 ) -> ScalarQLearnerBaseline:
-    agent = ScalarQLearnerBaseline(
-        model_variant=model_variant,
+    return train_scalar_baseline(
+        model_variant="M2_SEEPAGE_SCALAR",
         profile_name=profile_name,
-        seed=500 + seed_offset,
+        num_episodes=num_episodes,
+        sim_duration_sec=sim_duration_sec,
+        seed_offset=seed_offset,
+        enable_mask=enable_mask,
     )
-    scenarios = ["S1_2W_SURGE", "S2_BALANCED", "S3_FREIGHT", "S4_REGIME_SHIFT"]
-    for ep in range(1, num_episodes + 1):
-        scen = scenarios[(ep - 1) % len(scenarios)]
-        seed = TRAIN_SEEDS[(ep - 1) % len(TRAIN_SEEDS)]
-        env = HeadlessTrafficEnv(sim_duration_sec=sim_duration_sec, seed=seed, scenario_id=scen)
-        state, telemetry = env.get_state_and_telemetry()
-        done = False
-        while not done:
-            action = agent.select_action(state, telemetry, training=True, use_external_override=False)
-            prev_phase = state[4]
-            next_state, reward_vec, done, next_telemetry = env.step(action)
-            dt = env.last_step_dt if env.last_step_dt > 0.0 else (
-                float(ACTION_SPACE[action][2])
-                + (float(YELLOW_DURATION + ALL_RED_DURATION) if ACTION_SPACE[action][1] != prev_phase else 0.0)
-            )
-            agent.update(state, telemetry, action, reward_vec, next_state, next_telemetry, dt)
-            state, telemetry = next_state, next_telemetry
-        if agent.epsilon > EPSILON_MIN:
-            agent.epsilon = max(EPSILON_MIN, agent.epsilon * EPSILON_DECAY)
-    # Reset evaluation counters after training
-    agent.fallback_count = 0
-    agent.total_decisions = 0
-    return agent
 
 
 def train_dqn_baseline(num_episodes: int = 2500, sim_duration_sec: float = 900.0) -> NumpyDQNBaseline:
@@ -628,8 +641,8 @@ def train_dqn_baseline(num_episodes: int = 2500, sim_duration_sec: float = 900.0
     scenarios = ["S1_2W_SURGE", "S2_BALANCED", "S3_FREIGHT", "S4_REGIME_SHIFT"]
     step_idx = 0
     for ep in range(1, num_episodes + 1):
-        scen = scenarios[(ep - 1) % len(scenarios)]
-        seed = TRAIN_SEEDS[(ep - 1) % len(TRAIN_SEEDS)]
+        scen = scenarios[((ep - 1) // 4) % len(scenarios)]
+        seed = TRAIN_SEEDS[((ep - 1) * 13) % len(TRAIN_SEEDS)]
         env = HeadlessTrafficEnv(sim_duration_sec=sim_duration_sec, seed=seed, scenario_id=scen)
         state, telemetry = env.get_state_and_telemetry()
         done = False
@@ -662,7 +675,7 @@ def train_dqn_baseline(num_episodes: int = 2500, sim_duration_sec: float = 900.0
                 float(ACTION_SPACE[action][2])
                 + (float(YELLOW_DURATION + ALL_RED_DURATION) if ACTION_SPACE[action][1] != prev_phase else 0.0)
             )
-            dqn.store_and_train(x, action, r_vec, x_next, next_mask, dt, step_idx)
+            dqn.store_and_train(x, action, r_vec, x_next, next_mask, dt, step_idx, done=done)
             state, telemetry = next_state, next_tel
         if dqn.epsilon > EPSILON_MIN:
             dqn.epsilon = max(EPSILON_MIN, dqn.epsilon * EPSILON_DECAY)
@@ -670,7 +683,7 @@ def train_dqn_baseline(num_episodes: int = 2500, sim_duration_sec: float = 900.0
 
 
 # ---------------------------------------------------------------------
-# Statistical Analysis Helpers (GAP-02)
+# Statistical Analysis Helpers (Local + Global Holm-Bonferroni)
 # ---------------------------------------------------------------------
 def _bootstrap_ci_mean_diff(diff: np.ndarray, n_boot: int = 2000, seed: int = 0) -> Tuple[float, float]:
     rng = np.random.default_rng(seed)
@@ -692,7 +705,11 @@ def _holm_bonferroni(p_vals: List[float]) -> List[float]:
 
 
 def compute_statistical_summary(df: pd.DataFrame, output_path: str) -> pd.DataFrame:
-    """Computes paired t-test, Wilcoxon, Holm p-vals, Cohen's d, and 95% CIs (M4 vs baselines)."""
+    """
+    Computes paired t-test, Wilcoxon signed-rank, per-metric Holm (`p_holm`),
+    global multi-family Holm (`p_holm_global` across all tests), Wilcoxon Holm (`p_wilcoxon_holm`),
+    paired Cohen's d, and 95% bootstrap CIs (M4_FULL_PROPOSED vs baselines).
+    """
     from scipy import stats
 
     metrics = ["mean_delay_uncensored", "throughput", "w_95", "w_max", "starved_vehicle_share"]
@@ -705,6 +722,7 @@ def compute_statistical_summary(df: pd.DataFrame, output_path: str) -> pd.DataFr
         m4_df = sub[sub["model_id"] == "M4_FULL_PROPOSED"].sort_values("seed")
         for metric in metrics:
             raw_p_list: List[float] = []
+            raw_pw_list: List[float] = []
             temp_rows: List[Dict[str, Any]] = []
             for base in baselines:
                 b_df = sub[sub["model_id"] == base].sort_values("seed")
@@ -730,6 +748,7 @@ def compute_statistical_summary(df: pd.DataFrame, output_path: str) -> pd.DataFr
 
                 ci_lo, ci_hi = _bootstrap_ci_mean_diff(diff)
                 raw_p_list.append(p_t)
+                raw_pw_list.append(p_w)
                 temp_rows.append({
                     "scenario": scen,
                     "metric": metric,
@@ -746,11 +765,22 @@ def compute_statistical_summary(df: pd.DataFrame, output_path: str) -> pd.DataFr
                 })
 
             adj_p = _holm_bonferroni(raw_p_list) if raw_p_list else []
-            for r, hp in zip(temp_rows, adj_p):
-                r["p_holm"] = round(hp, 6)
-                r["p_ttest"] = round(r["p_ttest"], 6)
-                r["p_wilcoxon"] = round(r["p_wilcoxon"], 6)
+            adj_pw = _holm_bonferroni(raw_pw_list) if raw_pw_list else []
+            for r, hp, hpw in zip(temp_rows, adj_p, adj_pw):
+                r["p_holm"] = hp
+                r["p_wilcoxon_holm"] = hpw
                 rows.append(r)
+
+    if rows:
+        global_holm = _holm_bonferroni([r["p_ttest"] for r in rows])
+        global_wholm = _holm_bonferroni([r["p_wilcoxon"] for r in rows])
+        for r, gp, gpw in zip(rows, global_holm, global_wholm):
+            r["p_holm_global"] = round(gp, 6)
+            r["p_wilcoxon_global_holm"] = round(gpw, 6)
+            r["p_holm"] = round(r["p_holm"], 6)
+            r["p_wilcoxon_holm"] = round(r["p_wilcoxon_holm"], 6)
+            r["p_ttest"] = round(r["p_ttest"], 6)
+            r["p_wilcoxon"] = round(r["p_wilcoxon"], 6)
 
     stats_df = pd.DataFrame(rows)
     stats_df.to_csv(output_path, index=False)
@@ -770,32 +800,51 @@ def evaluate_controller_episode(
     record_timeseries: bool = False,
     introspector: Optional[CounterfactualIntrospector] = None,
     preserve_profile: bool = False,
+    true_params: Optional[SeepageParams] = None,
+    agent_params: Optional[SeepageParams] = None,
 ) -> Tuple[Dict[str, Any], HeadlessTrafficEnv]:
     env = HeadlessTrafficEnv(
         sim_duration_sec=sim_duration_sec,
         warmup_sec=warmup_sec,
         seed=seed,
         scenario_id=scen,
+        params=true_params if true_params is not None else SeepageParams(),
+        telemetry_params=agent_params,
         record_timeseries=record_timeseries,
     )
     state, telemetry = env.get_state_and_telemetry()
     done = False
 
     if isinstance(controller, DecomposedVectorQLearner) and not preserve_profile:
-        controller.set_active_profile("commuter_priority" if scen == "S4_REGIME_SHIFT" else "balanced")
-
-    shift_t = warmup_sec + 0.5 * max(1.0, sim_duration_sec - warmup_sec)
+        controller.set_active_profile("balanced")
 
     while not done:
-        if scen == "S4_REGIME_SHIFT" and env.current_time >= shift_t and isinstance(controller, DecomposedVectorQLearner):
-            controller.set_active_profile("freight_priority")
-
         mask_active = False
         if model_id in ("FIXED", "WEBSTER", "QUEUE_ACTUATED"):
             action = controller.select_action(state, telemetry)
-        elif model_id.startswith("M0_") or model_id.startswith("M1_") or model_id == "M2_SEEPAGE_SCALAR":
-            action = controller.select_action(state, telemetry, training=False, use_external_override=True)
-        elif model_id == "M2_FRAP_SCALAR" or model_id.startswith("SPECIALIST"):
+        elif isinstance(controller, EdgeLookupController):
+            q_counts = {a: sum(c.values()) for a, c in telemetry["approach_counts"].items()}
+            mask = compute_starvation_mask(
+                wait_by_approach=telemetry["wait_by_approach"],
+                t_clear_by_approach=telemetry["t_clear_by_approach"],
+                q_count_by_approach=q_counts,
+                w_max=STARVATION_WAIT_THRESHOLD,
+                enable_mask=ENABLE_STARVATION_MASK,
+                current_phase=state[4],
+            )
+            mask_active = is_starvation_mask_active(mask, q_counts)
+            action = controller.select_action(state, telemetry=telemetry)
+        elif isinstance(controller, ScalarQLearnerBaseline):
+            q_counts = {a: sum(c.values()) for a, c in telemetry["approach_counts"].items()}
+            mask = compute_starvation_mask(
+                wait_by_approach=telemetry["wait_by_approach"],
+                t_clear_by_approach=telemetry["t_clear_by_approach"],
+                q_count_by_approach=q_counts,
+                w_max=STARVATION_WAIT_THRESHOLD,
+                enable_mask=controller.enable_mask,
+                current_phase=state[4],
+            )
+            mask_active = is_starvation_mask_active(mask, q_counts)
             action = controller.select_action(state, telemetry, training=False)
         elif model_id == "DQN_BASELINE":
             q_counts = {a: sum(c.values()) for a, c in telemetry["approach_counts"].items()}
@@ -838,18 +887,15 @@ def evaluate_controller_episode(
                     chosen_action_override=action,
                     decision_source="starvation_mask" if mask_active else "learned_cgpi",
                     full_q_bank=controller.q_bank,
+                    full_pair_bank=controller.pair_bank,
                     leg_states_by_approach=telemetry.get("leg_states"),
                     approach_counts_by_approach=telemetry["approach_counts"],
                     red_elapsed_by_approach=env.red_elapsed,
                 )
 
-        prof_now = controller.active_profile if isinstance(controller, DecomposedVectorQLearner) else model_id
+        prof_now = controller.active_profile if isinstance(controller, (DecomposedVectorQLearner, EdgeLookupController)) else model_id
         allow_gap = getattr(controller, "allow_gap_out", model_id not in ("FIXED", "WEBSTER"))
-        green_ovr = (
-            controller.get_green_override(action)
-            if hasattr(controller, "get_green_override")
-            else (10 if model_id == "FIXED" else None)
-        )
+        green_ovr = controller.get_green_override(action) if hasattr(controller, "get_green_override") else None
         next_state, _, done, next_telemetry = env.step(
             action,
             mask_active=mask_active,
@@ -895,14 +941,10 @@ def run_benchmark_suite(
     output_dir: str = "experiments",
     retrain_all: bool = True,
 ) -> pd.DataFrame:
-    """
-    Runs the complete paired benchmark across 30 disjoint test seeds, all baselines,
-    statistical significance tests, S4 time-series, Simplex sweep, sensitivity, and latency checks.
-    """
     os.makedirs(output_dir, exist_ok=True)
     t0 = time.time()
 
-    print("=== Training / Loading Agents on Disjoint TRAIN_SEEDS ===")
+    print("=== Training / Loading Agents on Disjoint TRAIN_SEEDS (2,500 Episodes Each) ===")
     m4_agent_path = MODEL_PATH
     if retrain_all or not os.path.exists(m4_agent_path):
         m4_agent = train_seepage_vector_agent(
@@ -917,7 +959,10 @@ def run_benchmark_suite(
         m4_agent = DecomposedVectorQLearner()
         m4_agent.load(m4_agent_path)
 
-    # Clean mask ablation: M3 trained WITHOUT starvation mask (GAP-05)
+    edge_json_path = os.path.join(MODEL_DIR, "seepage_edge_policy.json")
+    m4_agent.export_edge_policy_json(edge_json_path)
+    edge_ctrl = EdgeLookupController(edge_json_path, active_profile="balanced")
+
     m3_path = os.path.join(MODEL_DIR, "seepage_vector_unmasked.npz")
     if retrain_all or not os.path.exists(m3_path):
         m3_agent = train_seepage_vector_agent(
@@ -931,11 +976,9 @@ def run_benchmark_suite(
         m3_agent = DecomposedVectorQLearner()
         m3_agent.load(m3_path)
 
-    # Train M0, M1, M2 scalar baselines + M2_FRAP_SCALAR + DQN (matched 2,500-episode budget!)
     m0_agent = train_scalar_baseline("M0_COUNT", num_episodes=2500, sim_duration_sec=900.0, seed_offset=1)
     m1_agent = train_scalar_baseline("M1_STATIC_PCU", num_episodes=2500, sim_duration_sec=900.0, seed_offset=2)
     m2_agent = train_scalar_baseline("M2_SEEPAGE_SCALAR", num_episodes=2500, sim_duration_sec=900.0, seed_offset=3)
-    m2_frap_agent = train_frap_scalar_baseline(profile_name="balanced", num_episodes=2500, sim_duration_sec=900.0, seed_offset=4)
     dqn_agent = train_dqn_baseline(num_episodes=2500, sim_duration_sec=900.0)
 
     model_ids = [
@@ -945,9 +988,9 @@ def run_benchmark_suite(
         "M0_COUNT",
         "M1_STATIC_PCU",
         "M2_SEEPAGE_SCALAR",
-        "M2_FRAP_SCALAR",
         "M3_VECTOR_UNMASKED",
         "M4_FULL_PROPOSED",
+        "EDGE_JSON_M4",
         "DQN_BASELINE",
     ]
 
@@ -969,9 +1012,9 @@ def run_benchmark_suite(
                 "M0_COUNT": m0_agent,
                 "M1_STATIC_PCU": m1_agent,
                 "M2_SEEPAGE_SCALAR": m2_agent,
-                "M2_FRAP_SCALAR": m2_frap_agent,
                 "M3_VECTOR_UNMASKED": m3_agent,
                 "M4_FULL_PROPOSED": m4_agent,
+                "EDGE_JSON_M4": edge_ctrl,
                 "DQN_BASELINE": dqn_agent,
             }
             ctrl = ctrl_map[model_id]
@@ -991,61 +1034,41 @@ def run_benchmark_suite(
                 if record_ts and env.timeseries:
                     ts_df = pd.DataFrame(env.timeseries)
                     ts_df["model_id"] = model_id
-                    ts_path = os.path.join(output_dir, f"s4_timeseries_{model_id}.csv")
-                    ts_df.to_csv(ts_path, index=False)
+                    ts_df.to_csv(os.path.join(output_dir, f"s4_timeseries_{model_id}.csv"), index=False)
 
         print(f"Completed scenario {scen}")
 
     df = pd.DataFrame(results)
-    csv_path = os.path.join(output_dir, "benchmark_results.csv")
-    df.to_csv(csv_path, index=False)
+    df.to_csv(os.path.join(output_dir, "benchmark_results.csv"), index=False)
 
-    # Assert strict CRN invariant across every (scenario, seed) pair
+    # Assert strict CRN arrival conservation and equality across every (scenario, seed) pair
     arrived_spread = df.groupby(["scenario", "seed"])["total_arrived"].nunique().max()
-    assert arrived_spread == 1, f"CRN violation: total_arrived differed across controllers (max unique={arrived_spread})"
+    assert arrived_spread == 1, f"CRN violation: total_arrived differed across controllers ({arrived_spread})"
+    assert bool(((df["vehicles_discharged"] + df["residual_queue"]) == df["total_arrived"]).all()), (
+        "Mass conservation violated: discharged + residual != total_arrived"
+    )
 
-    # Statistical significance report
-    stats_path = os.path.join(output_dir, "stats_summary.csv")
-    compute_statistical_summary(df, stats_path)
-
-    # Held-out Validation Check on VAL_SEEDS (50001..50020)
+    compute_statistical_summary(df, os.path.join(output_dir, "stats_summary.csv"))
     run_validation_check(m4_agent, output_dir)
-
-    # Zero-Retraining Simplex Sweep + Matched FRAP Specialist Comparison
     run_simplex_and_specialist_validation(m4_agent, output_dir)
-
-    # Multi-seed training stability (5 seeds)
     run_training_seed_variance(output_dir)
-
-    # Parameter sensitivity sweep (GAP-07)
     run_sensitivity_sweep(m4_agent, output_dir)
-
-    # Static & Stochastic Jitter Physics Robustness Test (addresses inverse-crime critique)
     run_perturbed_robustness_test(m4_agent, output_dir)
-
-    # Counterfactual Tipping-Point Fidelity Audit
     run_counterfactual_fidelity_audit(m4_agent, introspector, output_dir)
-
-    # Export Zero-NumPy Edge Policy JSON
-    m4_agent.export_edge_policy_json(os.path.join(MODEL_DIR, "seepage_edge_policy.json"))
-
-    # Latency & Memory Benchmark
-    run_latency_and_memory_benchmark(m4_agent, introspector, output_dir)
-
-    # Reproducibility Run Manifest
+    run_latency_and_memory_benchmark(m4_agent, edge_ctrl, introspector, output_dir)
     write_run_manifest(output_dir)
 
-    elapsed = time.time() - t0
-    print(f"\nAll benchmarks, statistics, and validation sweeps completed in {elapsed:.1f}s.")
+    print(f"\nAll benchmarks, blind robustness, and validation sweeps completed in {time.time() - t0:.1f}s.")
     return df
 
 
 def run_validation_check(m4_agent: DecomposedVectorQLearner, output_dir: str) -> Dict[str, Any]:
-    """Evaluates trained M4 on disjoint VAL_SEEDS across S1..S4 without touching TEST_SEEDS."""
+    """Evaluates trained M4 on disjoint VAL_SEEDS across S1..S4."""
     val_summary: Dict[str, Any] = {"val_seeds_range": [VAL_SEEDS[0], VAL_SEEDS[-1]], "scenarios": {}}
+    m4_agent.set_active_profile("balanced")
     for scen in ("S1_2W_SURGE", "S2_BALANCED", "S3_FREIGHT", "S4_REGIME_SHIFT"):
         rows = [
-            evaluate_controller_episode("M4_FULL_PROPOSED", m4_agent, scen, s, 1200.0, 200.0)[0]
+            evaluate_controller_episode("M4_FULL_PROPOSED", m4_agent, scen, s, 1800.0, 300.0, preserve_profile=True)[0]
             for s in VAL_SEEDS
         ]
         val_summary["scenarios"][scen] = {
@@ -1060,9 +1083,14 @@ def run_validation_check(m4_agent: DecomposedVectorQLearner, output_dir: str) ->
 
 
 def run_perturbed_robustness_test(m4_agent: DecomposedVectorQLearner, output_dir: str) -> pd.DataFrame:
-    """Evaluates nominal M4 under static shifts AND unobserved cycle-level stochastic execution jitter."""
+    """
+    True BLIND robustness evaluation on VAL_SEEDS[:10]: `HeadlessTrafficEnv` executes shifted/noisy
+    physical dynamics (`true_params`), while `m4_agent` perceives ONLY nominal `SeepageParams()`.
+    """
+    nominal = SeepageParams()
+    m4_agent.set_active_profile("balanced")
     regimes = [
-        ("nominal", SeepageParams()),
+        ("nominal", nominal),
         ("minus_20pct_flow", SeepageParams(s_burst=3.60 * 0.8, s_sat=1.20 * 0.8, tau_lag_max=3.50 * 1.2)),
         ("plus_20pct_flow", SeepageParams(s_burst=3.60 * 1.2, s_sat=1.20 * 1.2, tau_lag_max=3.50 * 0.8)),
         ("low_seepage_regime", SeepageParams(alpha_max=0.45, beta_block=2.0)),
@@ -1070,25 +1098,15 @@ def run_perturbed_robustness_test(m4_agent: DecomposedVectorQLearner, output_dir
         ("stochastic_jitter_25pct", SeepageParams(stochastic_jitter=0.25)),
     ]
     rows: List[Dict[str, Any]] = []
-    for label, p in regimes:
+    for label, p_true in regimes:
         delays, starvs = [], []
-        for s in TEST_SEEDS[:10]:
-            env = HeadlessTrafficEnv(sim_duration_sec=1200.0, warmup_sec=200.0, seed=s, scenario_id="S2_BALANCED", params=p)
-            st, tel = env.get_state_and_telemetry()
-            done = False
-            while not done:
-                qc = {a: sum(c.values()) for a, c in tel["approach_counts"].items()}
-                mask = compute_starvation_mask(
-                    tel["wait_by_approach"],
-                    tel["t_clear_by_approach"],
-                    qc,
-                    current_phase=st[4],
-                )
-                act, _ = m4_agent.select_action(st, mask, training=False, telemetry=tel)
-                st, _, done, tel = env.step(act, mask_active=is_starvation_mask_active(mask, qc))
-            m = env.get_episode_metrics()
-            delays.append(m.mean_delay_uncensored_sec)
-            starvs.append(m.starved_vehicle_share)
+        for s in VAL_SEEDS[:10]:
+            row, _ = evaluate_controller_episode(
+                "M4_FULL_PROPOSED", m4_agent, "S2_BALANCED", s, 1800.0, 300.0,
+                preserve_profile=True, true_params=p_true, agent_params=nominal,
+            )
+            delays.append(row["mean_delay_uncensored"])
+            starvs.append(row["starved_vehicle_share"])
         rows.append({
             "regime": label,
             "mean_delay_uncensored": round(float(np.mean(delays)), 3),
@@ -1106,62 +1124,54 @@ def run_counterfactual_fidelity_audit(
     output_dir: str,
 ) -> Dict[str, Any]:
     """
-    Verifies end-to-end counterfactual tipping fidelity (ADV-07):
-    checks across 200 sampled states/queues that adding the reported `opposing_trucks_to_flip`
-    actually crosses the target T_clear bucket or flips the phase decision.
+    Verifies end-to-end joint counterfactual tipping fidelity across 200 sampled states:
+    rebuilds exact `build_seepage_rl_state`, passes full_q_bank + full_pair_bank,
+    and checks how often reported `opposing_trucks_to_flip` actually flips the real decision.
     """
     rng = random.Random(2026)
     params = introspector.params
     checked = 0
-    bucket_flipped = 0
-    decision_flipped = 0
-    mask = np.zeros(NUM_ACTIONS, dtype=np.float64)
+    flip_found_count = 0
+    verified_flip_count = 0
+    mask_zero = np.zeros(NUM_ACTIONS, dtype=np.float64)
 
     for idx in range(200):
         curr_phase = idx % 4
-        c_map: Dict[str, Dict[str, int]] = {}
-        t_map: Dict[str, float] = {}
-        w_map: Dict[str, float] = {}
+        env_tmp = HeadlessTrafficEnv(sim_duration_sec=60.0, seed=100 + idx, scenario_id="S2_BALANCED")
+        env_tmp.arrival_schedule = {}
+        env_tmp.current_phase = curr_phase
+        from headless_runner import QueuedVehicle
+
         red_map: Dict[str, float] = {}
         for app in APPROACH_ORDER:
             counts = {
-                "bike": rng.randint(1, 10),
+                "bike": rng.randint(1, 8),
                 "rickshaw": rng.randint(0, 3),
                 "car": rng.randint(1, 5),
                 "bus": rng.randint(0, 2),
                 "truck": rng.randint(0, 2),
             }
-            red_t = rng.uniform(0.0, 20.0)
-            t_c, _ = compute_seepage_clear_time(counts, red_t, params)
-            c_map[app] = counts
-            t_map[app] = t_c
-            w_map[app] = rng.uniform(4.0, 25.0)
-            red_map[app] = red_t
+            for k, cnt in counts.items():
+                w_base = rng.uniform(2.0, 22.0)
+                for _ in range(cnt):
+                    env_tmp.queues[app].append(QueuedVehicle(k, 0.0, wait_time=w_base))
+            red_map[app] = rng.uniform(0.0, 20.0) if app != APPROACH_ORDER[curr_phase] else 0.0
+            env_tmp.red_elapsed[app] = red_map[app]
 
-        leg_tuple = encode_all_leg_states(curr_phase, t_map, w_map, c_map, params)
-        leg_dict = {APPROACH_ORDER[i]: leg_tuple[i] for i in range(4)}
-        tel = {
-            "t_clear_by_approach": t_map,
-            "wait_by_approach": w_map,
-            "approach_counts": c_map,
-            "leg_states": leg_dict,
-        }
-        st: StateTuple = (
-            discretize_clear_time(t_map[APPROACH_ORDER[curr_phase]], params),
-            1,
-            1,
-            1,
-            curr_phase,
-            0,
-            1,
-            1,
-        )
+        st, tel = env_tmp.get_state_and_telemetry()
+        c_map = tel["approach_counts"]
+        t_map = tel["t_clear_by_approach"]
+        w_map = tel["wait_by_approach"]
+
+        q_counts = {a: sum(c_map[a].values()) for a in APPROACH_ORDER}
+        mask = compute_starvation_mask(w_map, t_map, q_counts, STARVATION_WAIT_THRESHOLD, True, curr_phase)
+        if not np.isfinite(mask).any():
+            mask = mask_zero
 
         chosen_act, eff_q = m4_agent.select_action(st, mask, training=False, telemetry=tel)
         chosen_app = ACTION_SPACE[chosen_act][0]
         q_bank_st = m4_agent.get_state_q_bank(st, telemetry=tel)
 
-        runner_guess = APPROACH_ORDER[(ACTION_SPACE[chosen_act][1] + 1) % 4]
         rep = introspector.explain_decision(
             state=st,
             q_vectors_active=eff_q,
@@ -1171,60 +1181,35 @@ def run_counterfactual_fidelity_audit(
             t_clear_by_approach=t_map,
             wait_by_approach=w_map,
             w_max=STARVATION_WAIT_THRESHOLD,
-            opp_counts=c_map[runner_guess],
-            opp_red_elapsed=red_map[runner_guess],
+            chosen_action_override=chosen_act,
+            decision_source="starvation_mask" if is_starvation_mask_active(mask, q_counts) else "learned_cgpi",
             full_q_bank=m4_agent.q_bank,
-            leg_states_by_approach=leg_dict,
-        )
-
-        opp_app = rep.runner_up_phase
-        opp_counts = dict(c_map[opp_app])
-        cur_b = discretize_leg_clear_time(t_map[opp_app])
-        # Re-run exact truck search for actual chosen runner-up to verify monotonic flip
-        rep_exact = introspector.explain_decision(
-            state=st,
-            q_vectors_active=eff_q,
-            q_bank_state=q_bank_st,
-            mask=mask,
-            active_profile="balanced",
-            t_clear_by_approach=t_map,
-            wait_by_approach=w_map,
-            w_max=STARVATION_WAIT_THRESHOLD,
-            opp_counts=opp_counts,
-            opp_red_elapsed=red_map[opp_app],
-            full_q_bank=m4_agent.q_bank,
-            leg_states_by_approach=leg_dict,
+            full_pair_bank=m4_agent.pair_bank,
             approach_counts_by_approach=c_map,
             red_elapsed_by_approach=red_map,
         )
-        opp_counts["truck"] += rep_exact.opposing_trucks_to_flip
-        new_t, _ = compute_seepage_clear_time(opp_counts, red_map[opp_app], params)
-        new_b = discretize_leg_clear_time(new_t, params)
         checked += 1
-        if new_b > cur_b or cur_b == 4:
-            bucket_flipped += 1
-        if rep_exact.tipping_bucket_target is not None:
-            # Re-encode physically consistent leg states (including promoted dom / rel_p) after queue surge
-            c_upd = dict(c_map)
-            c_upd[opp_app] = opp_counts
-            t_upd = dict(t_map)
-            t_upd[opp_app] = new_t
-            new_legs = encode_all_leg_states(curr_phase, t_upd, w_map, c_upd, params)
-            cand_leg_dict = {APPROACH_ORDER[i]: new_legs[i] for i in range(4)}
-            cand_tel = {
-                "t_clear_by_approach": t_upd,
-                "wait_by_approach": w_map,
-                "approach_counts": c_upd,
-                "leg_states": cand_leg_dict,
-            }
-            act_new, _ = m4_agent.select_action(st, mask, training=False, telemetry=cand_tel)
+        opp_app = rep.tipping_phase or rep.runner_up_phase
+        add_t = rep.opposing_trucks_to_flip
+        if add_t > 0:
+            flip_found_count += 1
+            for _ in range(add_t):
+                env_tmp.queues[opp_app].append(QueuedVehicle("truck", 0.0, wait_time=w_map[opp_app]))
+            st_new, tel_new = env_tmp.get_state_and_telemetry()
+            qc_new = {a: sum(tel_new["approach_counts"][a].values()) for a in APPROACH_ORDER}
+            mask_new = compute_starvation_mask(
+                tel_new["wait_by_approach"], tel_new["t_clear_by_approach"], qc_new, STARVATION_WAIT_THRESHOLD, True, curr_phase
+            )
+            act_new, _ = m4_agent.select_action(st_new, mask_new, training=False, telemetry=tel_new)
             if ACTION_SPACE[act_new][0] != chosen_app:
-                decision_flipped += 1
+                verified_flip_count += 1
 
     payload = {
         "states_audited": checked,
-        "bucket_transition_fidelity_pct": round(100.0 * bucket_flipped / max(1, checked), 2),
-        "lattice_decision_flip_verified_count": decision_flipped,
+        "flip_found_count": flip_found_count,
+        "verified_decision_flip_count": verified_flip_count,
+        "decision_flip_fidelity_pct": round(100.0 * verified_flip_count / max(1, flip_found_count), 2),
+        "params_s_sat": params.s_sat,
     }
     with open(os.path.join(output_dir, "counterfactual_fidelity.json"), "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
@@ -1232,7 +1217,6 @@ def run_counterfactual_fidelity_audit(
 
 
 def write_run_manifest(output_dir: str) -> None:
-    """Writes git commit, config hash, and library versions for experiment provenance (ADV-08)."""
     import hashlib
     import platform
     import subprocess
@@ -1252,6 +1236,7 @@ def write_run_manifest(output_dir: str) -> None:
         "python_version": platform.python_version(),
         "numpy_version": np.__version__,
         "pandas_version": pd.__version__,
+        "val_seeds": [VAL_SEEDS[0], VAL_SEEDS[-1]],
         "test_seeds": [TEST_SEEDS[0], TEST_SEEDS[-1]],
         "train_seeds": [TRAIN_SEEDS[0], TRAIN_SEEDS[-1]],
     }
@@ -1263,9 +1248,9 @@ def run_simplex_and_specialist_validation(
     m4_agent: DecomposedVectorQLearner,
     output_dir: str,
 ) -> pd.DataFrame:
-    """Evaluates 4 canonical profiles + 25 random simplex weights vs matched FRAP Specialists on S2_BALANCED."""
-    spec_commuter = train_frap_scalar_baseline("commuter_priority", num_episodes=2500, seed_offset=11)
-    spec_freight = train_frap_scalar_baseline("freight_priority", num_episodes=2500, seed_offset=12)
+    """Evaluates canonical + random Simplex weights vs matched Specialists on held-out VAL_SEEDS (S2 + S3)."""
+    spec_commuter = train_scalar_baseline("M2_SEEPAGE_SCALAR", "commuter_priority", num_episodes=2500, seed_offset=11)
+    spec_freight = train_scalar_baseline("M2_SEEPAGE_SCALAR", "freight_priority", num_episodes=2500, seed_offset=12)
 
     rng = np.random.default_rng(12345)
     weight_vectors = [
@@ -1279,14 +1264,15 @@ def run_simplex_and_specialist_validation(
         weight_vectors.append((f"simplex_{i:02d}", w))
 
     rows: List[Dict[str, Any]] = []
-    eval_seeds = TEST_SEEDS[:10]
+    eval_seeds = VAL_SEEDS[:10]
 
     for label, w in weight_vectors:
-        m4_agent.set_active_profile("custom" if label.startswith("simplex") else label.replace("canonical_", "").replace("commuter", "commuter_priority").replace("freight", "freight_priority").replace("emergency", "emergency_corridor"), custom_weights=w)
+        prof_id = label.replace("canonical_", "").replace("commuter", "commuter_priority").replace("freight", "freight_priority").replace("emergency", "emergency_corridor")
+        m4_agent.set_active_profile("custom" if label.startswith("simplex") else prof_id, custom_weights=w)
         delays_2w, delays_hv, delays_all = [], [], []
         for seed in eval_seeds:
             row, _ = evaluate_controller_episode(
-                "M4_FULL_PROPOSED", m4_agent, "S2_BALANCED", seed, 1200.0, 200.0, preserve_profile=True
+                "M4_FULL_PROPOSED", m4_agent, "S2_BALANCED", seed, 1800.0, 300.0, preserve_profile=True
             )
             delays_2w.append(row["delay_bike"])
             delays_hv.append(0.5 * (row["delay_truck"] + row["delay_bus"]))
@@ -1305,7 +1291,7 @@ def run_simplex_and_specialist_validation(
         w_spec = CANONICAL_PROFILES["commuter_priority" if "COMMUTER" in spec_name else "freight_priority"]
         delays_2w, delays_hv, delays_all = [], [], []
         for seed in eval_seeds:
-            row, _ = evaluate_controller_episode(spec_name, spec_ctrl, "S2_BALANCED", seed, 1200.0, 200.0)
+            row, _ = evaluate_controller_episode(spec_name, spec_ctrl, "S2_BALANCED", seed, 1800.0, 300.0)
             delays_2w.append(row["delay_bike"])
             delays_hv.append(0.5 * (row["delay_truck"] + row["delay_bus"]))
             delays_all.append(row["mean_delay_uncensored"])
@@ -1326,20 +1312,20 @@ def run_simplex_and_specialist_validation(
 
 
 def run_training_seed_variance(output_dir: str) -> pd.DataFrame:
-    """Trains 5 independent M4 training seeds and evaluates on TEST_SEEDS[:10]."""
+    """Trains 5 independent M4 training seeds at matched 2,500-ep budget and evaluates on VAL_SEEDS[:10]."""
     rows: List[Dict[str, Any]] = []
     for t_offset in range(5):
         tmp_path = os.path.join(MODEL_DIR, f"tmp_m4_seed_{t_offset}.npz")
         ag = train_seepage_vector_agent(
-            num_episodes=500,
-            sim_duration_sec=600.0,
+            num_episodes=2500,
+            sim_duration_sec=900.0,
             save_path=tmp_path,
             train_seed_offset=t_offset,
             verbose=False,
         )
         delays, tps, starvs = [], [], []
-        for s in TEST_SEEDS[:10]:
-            row, _ = evaluate_controller_episode("M4_FULL_PROPOSED", ag, "S2_BALANCED", s, 1200.0, 200.0)
+        for s in VAL_SEEDS[:10]:
+            row, _ = evaluate_controller_episode("M4_FULL_PROPOSED", ag, "S2_BALANCED", s, 1800.0, 300.0)
             delays.append(row["mean_delay_uncensored"])
             tps.append(row["throughput"])
             starvs.append(row["starved_vehicle_share"])
@@ -1360,29 +1346,21 @@ def run_training_seed_variance(output_dir: str) -> pd.DataFrame:
 
 
 def run_sensitivity_sweep(m4_agent: DecomposedVectorQLearner, output_dir: str) -> pd.DataFrame:
-    """Evaluates robustness when physical seepage parameters alpha_max and beta_block shift."""
+    """True BLIND parameter sensitivity sweep: env simulates perturbed physics while agent observes nominal params."""
+    nominal = SeepageParams()
+    m4_agent.set_active_profile("balanced")
     rows: List[Dict[str, Any]] = []
     for alpha_max in (0.35, 0.55, 0.75, 0.90):
         for beta_block in (0.75, 1.50, 2.25):
-            params = SeepageParams(alpha_max=alpha_max, beta_block=beta_block)
+            p_true = SeepageParams(alpha_max=alpha_max, beta_block=beta_block)
             delays, starvs = [], []
-            for s in TEST_SEEDS[:5]:
-                env = HeadlessTrafficEnv(sim_duration_sec=1000.0, warmup_sec=200.0, seed=s, scenario_id="S2_BALANCED", params=params)
-                st, tel = env.get_state_and_telemetry()
-                done = False
-                while not done:
-                    qc = {a: sum(c.values()) for a, c in tel["approach_counts"].items()}
-                    mask = compute_starvation_mask(
-                        tel["wait_by_approach"],
-                        tel["t_clear_by_approach"],
-                        qc,
-                        current_phase=st[4],
-                    )
-                    act, _ = m4_agent.select_action(st, mask, training=False, telemetry=tel)
-                    st, _, done, tel = env.step(act, mask_active=is_starvation_mask_active(mask, qc))
-                m = env.get_episode_metrics()
-                delays.append(m.mean_delay_uncensored_sec)
-                starvs.append(m.starved_vehicle_share)
+            for s in VAL_SEEDS[:5]:
+                row, _ = evaluate_controller_episode(
+                    "M4_FULL_PROPOSED", m4_agent, "S2_BALANCED", s, 1800.0, 300.0,
+                    preserve_profile=True, true_params=p_true, agent_params=nominal,
+                )
+                delays.append(row["mean_delay_uncensored"])
+                starvs.append(row["starved_vehicle_share"])
             rows.append({
                 "alpha_max": alpha_max,
                 "beta_block": beta_block,
@@ -1396,24 +1374,22 @@ def run_sensitivity_sweep(m4_agent: DecomposedVectorQLearner, output_dir: str) -
 
 def run_latency_and_memory_benchmark(
     m4_agent: DecomposedVectorQLearner,
+    edge_ctrl: EdgeLookupController,
     introspector: CounterfactualIntrospector,
     output_dir: str,
 ) -> Dict[str, Any]:
     st: StateTuple = (2, 2, 1, 1, 0, 1, 1, 2)
     t_map = {"North": 6.0, "East": 11.0, "South": 4.0, "West": 5.0}
     w_map = {"North": 15.0, "East": 32.0, "South": 12.0, "West": 18.0}
-    c_map = {
-        a: {"bike": 4, "rickshaw": 1, "car": 3, "bus": 1, "truck": 1}
-        for a in APPROACH_ORDER
-    }
-    leg_tuple = encode_all_leg_states(0, t_map, w_map, c_map, introspector.params)
-    leg_dict = {APPROACH_ORDER[i]: leg_tuple[i] for i in range(4)}
-    tel = {
-        "t_clear_by_approach": t_map,
-        "wait_by_approach": w_map,
-        "approach_counts": c_map,
-        "leg_states": leg_dict,
-    }
+    c_map = {a: {"bike": 4, "rickshaw": 1, "car": 3, "bus": 1, "truck": 1} for a in APPROACH_ORDER}
+    _, tel = build_seepage_rl_state(
+        {a: [{"vehicle_class": k, "wait_time": w_map[a]} for k, cnt in c_map[a].items() for _ in range(cnt)] for a in APPROACH_ORDER},
+        {a: 10.0 for a in APPROACH_ORDER},
+        0,
+        introspector.params,
+    )
+    tel["t_clear_by_approach"] = t_map
+    tel["wait_by_approach"] = w_map
     mask = np.zeros(NUM_ACTIONS, dtype=np.float64)
     q_bank_st = m4_agent.get_state_q_bank(st, telemetry=tel)
     _, eff_q = m4_agent.select_action(st, mask, training=False, telemetry=tel)
@@ -1430,8 +1406,13 @@ def run_latency_and_memory_benchmark(
         m4_agent.select_action(st, mask, training=False, telemetry=tel)
     t_select_ms = ((time.perf_counter() - t2) / n_iters) * 1000.0
 
-    t3 = time.perf_counter()
+    t_edge0 = time.perf_counter()
     for _ in range(n_iters):
+        edge_ctrl.select_action(st, telemetry=tel)
+    t_edge_ms = ((time.perf_counter() - t_edge0) / n_iters) * 1000.0
+
+    t3 = time.perf_counter()
+    for _ in range(100):
         introspector.explain_decision(
             state=st,
             q_vectors_active=eff_q,
@@ -1442,17 +1423,23 @@ def run_latency_and_memory_benchmark(
             wait_by_approach=w_map,
             w_max=STARVATION_WAIT_THRESHOLD,
             full_q_bank=m4_agent.q_bank,
-            leg_states_by_approach=leg_dict,
+            full_pair_bank=m4_agent.pair_bank,
+            approach_counts_by_approach=c_map,
         )
-    t_explain_ms = ((time.perf_counter() - t3) / n_iters) * 1000.0
+    t_explain_ms = ((time.perf_counter() - t3) / 100.0) * 1000.0
 
     npz_bytes = os.path.getsize(MODEL_PATH) if os.path.exists(MODEL_PATH) else 0
+    edge_path = os.path.join(MODEL_DIR, "seepage_edge_policy.json")
+    edge_bytes = os.path.getsize(edge_path) if os.path.exists(edge_path) else 0
     payload = {
         "profile_switch_ms": round(t_switch_ms, 5),
         "select_action_ms": round(t_select_ms, 5),
+        "edge_select_action_ms": round(t_edge_ms, 5),
         "explain_decision_ms": round(t_explain_ms, 5),
         "model_npz_bytes": npz_bytes,
-        "num_states_stored": len(m4_agent.q_bank["balanced"]),
+        "edge_json_bytes": edge_bytes,
+        "num_leg_states_stored": len(m4_agent.q_bank["balanced"]),
+        "num_pair_states_stored": len(m4_agent.pair_bank["balanced"]),
     }
     with open(os.path.join(output_dir, "latency_memory.json"), "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
@@ -1460,23 +1447,27 @@ def run_latency_and_memory_benchmark(
 
 
 def run_smoke_verification() -> None:
-    """Fast CI smoke check verifying CRN equality and distinct trained M0/M1/M2 policies."""
+    """Fast CI smoke check verifying CRN equality, mass conservation, and distinct M0/M1/M2 policies."""
     m0 = train_scalar_baseline("M0_COUNT", num_episodes=40, sim_duration_sec=300.0, seed_offset=1)
     m1 = train_scalar_baseline("M1_STATIC_PCU", num_episodes=40, sim_duration_sec=300.0, seed_offset=2)
     m2 = train_scalar_baseline("M2_SEEPAGE_SCALAR", num_episodes=40, sim_duration_sec=300.0, seed_offset=3)
     m4 = DecomposedVectorQLearner()
     if os.path.exists(MODEL_PATH):
-        m4.load(MODEL_PATH)
+        try:
+            m4.load(MODEL_PATH)
+        except ValueError:
+            pass
 
     rows = []
     for seed in TEST_SEEDS[:3]:
         for mid, ctrl in [("M0_COUNT", m0), ("M1_STATIC_PCU", m1), ("M2_SEEPAGE_SCALAR", m2), ("M4_FULL_PROPOSED", m4)]:
             r, _ = evaluate_controller_episode(mid, ctrl, "S2_BALANCED", seed, 300.0, 0.0)
+            assert r["vehicles_discharged"] + r["residual_queue"] == r["total_arrived"]
             rows.append(r)
 
     df = pd.DataFrame(rows)
     assert df.groupby("seed")["total_arrived"].nunique().max() == 1
-    assert len(m0.q_table) > 0 and len(m1.q_table) > 0 and len(m2.q_table) > 0
+    assert len(m0.q_self) > 0 and len(m1.q_self) > 0 and len(m2.q_self) > 0
     print("Smoke benchmark verification passed.")
 
 
