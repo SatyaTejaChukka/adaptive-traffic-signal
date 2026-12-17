@@ -22,3 +22,5 @@ build/
 dist/
 *.egg-info/
 results/
+artifacts/sumo_gui/
+artifacts/sumo_gui_runs/

@@ -22,9 +22,15 @@ dev = [
     "pytest>=7.4",
     "ruff>=0.5",
 ]
+sumo = [
+    "eclipse-sumo>=1.29",
+    "traci>=1.29",
+    "sumolib>=1.29",
+]
 
 [project.scripts]
 seepagerl = "reproduce:main"
+sumo-sim = "sumo_simulation:main"
 
 [tool.setuptools]
 packages = [
@@ -32,6 +38,9 @@ packages = [
     "seepagerl.config",
     "seepagerl.environment",
     "seepagerl.control",
+    "seepagerl.model",
+    "seepagerl.analysis",
+    "seepagerl.experiments",
 ]
 py-modules = [
     "config",
@@ -41,9 +50,11 @@ py-modules = [
     "counterfactual_explainer",
     "headless_runner",
     "simulation",
+    "sumo_simulation",
     "run_experiments",
     "plot_paper_figures",
     "reproduce",
+    "sumo_simulation",
 ]
 
 [tool.setuptools.package-dir]
