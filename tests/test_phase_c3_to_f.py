@@ -3,7 +3,10 @@
 from dataclasses import replace
 import importlib.util
 import math
+import os
 from pathlib import Path
+import shutil
+import sys
 
 import numpy as np
 import pandas as pd
@@ -37,7 +40,26 @@ from seepagerl.model.seepage import SeepageClearancePredictor, compute_seepage_c
 
 
 def _has_sumo_stack() -> bool:
-    return all(importlib.util.find_spec(pkg) is not None for pkg in ("sumo", "sumolib", "traci"))
+    sumo_home = os.environ.get("SUMO_HOME")
+    if not sumo_home:
+        sumo_bin = shutil.which("sumo")
+        if sumo_bin:
+            sumo_home = str(Path(sumo_bin).resolve().parent.parent)
+    if sumo_home:
+        tools_dir = str(Path(sumo_home).expanduser() / "tools")
+        if Path(tools_dir).is_dir() and tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+
+    try:
+        has_tools = (
+            importlib.util.find_spec("sumolib") is not None
+            and importlib.util.find_spec("traci") is not None
+        )
+        if not has_tools:
+            return False
+        return bool(shutil.which("sumo") or importlib.util.find_spec("sumo") is not None)
+    except ValueError:
+        return False
 
 
 def test_c3_predictor_distribution_and_parameter_calibration():
