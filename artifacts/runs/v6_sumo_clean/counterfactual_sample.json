@@ -1,0 +1,20 @@
+{
+  "chosen_action_idx": 8,
+  "runner_up_action_idx": 4,
+  "policy_source": "edf_override:none",
+  "value_margin": 51.396793,
+  "head_contributions": {
+    "commuter": 51.396793,
+    "fairness": 0.0,
+    "freight": 0.0
+  },
+  "simplex_distance_to_flip": null,
+  "unseen_state_flag": false,
+  "q_spread_across_profiles": 1.817922,
+  "conditional_what_if_note": "Conditional on fitted predictor (sumo_calibrated) & stored tabular Q estimates; opposing East clearance interval is model-predicted, not physical ground truth.",
+  "conditional_clear_sec_p10_p50_p90": [
+    0.151,
+    0.393,
+    1.3
+  ]
+}
