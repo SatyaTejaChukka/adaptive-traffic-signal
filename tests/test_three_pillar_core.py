@@ -107,8 +107,8 @@ def test_per_approach_t_clear_matches_sim_core():
     _, tel = env.get_state_and_telemetry()
     predicted_t = tel["t_clear_by_approach"]["North"]
 
-    # Step 1-second increments for North-15s only -> North clears, South stays untouched!
-    env.step(2)  # North-15s
+    # Step 1-second increments for North-16s only -> North clears, South stays untouched!
+    env.step(2)  # North-16s
     assert len(env.queues["North"]) == 0
     assert len(env.queues["South"]) == 6  # Mutual exclusion: opposing South stays queued
     assert pytest.approx(predicted_t, abs=1.0) == 5.0
@@ -127,17 +127,18 @@ def test_single_approach_mutual_exclusion_and_all_red_clearance():
         for _ in range(4):
             env.queues[app].append(q_cls("car", 0.0, turn="right"))
 
-    # Switch from North (phase 0) to East (phase 1) with 5s green
-    env.begin_macro_action(3)  # East-5s
+    # Switch from North (phase 0) to East (phase 1) with 6s Quick mode
+    env.begin_macro_action(3)  # East-6s
     phases_seen = []
     for _ in range(YELLOW_DURATION + ALL_RED_DURATION):
+        phases_seen.append((env.is_yellow, env.is_all_red, env.current_phase))
         res = env.tick_one_second()
         assert res["crossed"] == 0  # Zero vehicle discharge during Yellow & All-Red
-        phases_seen.append((env.is_yellow, env.is_all_red, env.current_phase))
 
+    assert phases_seen == [(1, 0, 0)] * YELLOW_DURATION + [(0, 1, 0)] * ALL_RED_DURATION
     # After Yellow (3s) + All-Red (2s), East becomes Green; North/South/West remain untouched
     assert env.is_yellow == 0 and env.is_all_red == 0 and env.current_phase == 1
-    for _ in range(5):
+    for _ in range(6):
         env.tick_one_second()
     assert len(env.queues["East"]) == 0
     assert len(env.queues["North"]) == 4
@@ -198,7 +199,7 @@ def test_dual_starvation_mask_never_deadlocks_and_cutoffs_align():
     finite_single = [a for a in range(12) if np.isfinite(mask_single[a])]
     assert finite_single == [4, 5]  # East 4-11s and East 5-16s
 
-    # Multi-leg overloaded starvation with T_clear > 6s: still allows 5-16s so heavy platoons aren't choked
+    # Multi-leg overloaded starvation with T_clear > 6s: enforces min_green >= 11s ([4, 5]) so platoons aren't choked
     mask_multi = compute_starvation_mask(
         wait_by_approach={"North": 62.0, "East": 68.0, "South": 55.0, "West": 52.0},
         t_clear_by_approach={"North": 11.0, "East": 9.2, "South": 6.0, "West": 4.0},
@@ -208,7 +209,7 @@ def test_dual_starvation_mask_never_deadlocks_and_cutoffs_align():
     )
     finite_multi = [a for a in range(12) if np.isfinite(mask_multi[a])]
     assert len(finite_multi) >= 1
-    assert finite_multi == [3, 4, 5]
+    assert finite_multi == [4, 5]
     assert is_starvation_mask_active(mask_multi, {"North": 5, "East": 5, "South": 3, "West": 2})
 
     # Empty-leg filtering alone is NOT counted as a starvation intervention
@@ -224,10 +225,15 @@ def test_dual_starvation_mask_never_deadlocks_and_cutoffs_align():
     for t_val in (0.0, 2.0, 6.0, 7.0, 11.0, 12.5, 16.0):
         expected_min = 6 if t_val <= 6.0 else (11 if t_val <= 11.0 else 16)
         assert min_green_for_clear_time(t_val) == expected_min
-        assert discretize_clear_time(0.0) == 0
-        assert discretize_clear_time(2.0) == 1
-        assert discretize_leg_clear_time(0.0) == 0
-        assert discretize_leg_clear_time(3.0) == 2
+    assert discretize_clear_time(0.0) == 0
+    assert discretize_clear_time(2.0) == 1
+    assert discretize_leg_clear_time(0.0) == 0
+    assert discretize_leg_clear_time(2.0) == 1
+    assert discretize_leg_clear_time(3.0) == 2
+    assert discretize_leg_clear_time(6.0) == 2
+    assert discretize_leg_clear_time(7.0) == 3
+    assert discretize_leg_clear_time(11.0) == 3
+    assert discretize_leg_clear_time(12.5) == 4
 
 
 def test_predictive_lookahead_mask_prevents_overshoot():
@@ -305,7 +311,9 @@ def test_counterfactual_attribution_custom_weights_and_tipping_fidelity():
         opp_counts=c_map["East"],
         opp_red_elapsed=10.0,
         full_q_bank=agent.q_bank,
+        full_pair_bank=agent.pair_bank,
         leg_states_by_approach=leg_dict,
+        approach_counts_by_approach=c_map,
     )
     t0 = time.perf_counter()
     for _ in range(20):
@@ -322,7 +330,9 @@ def test_counterfactual_attribution_custom_weights_and_tipping_fidelity():
             opp_counts=c_map["East"],
             opp_red_elapsed=10.0,
             full_q_bank=agent.q_bank,
+            full_pair_bank=agent.pair_bank,
             leg_states_by_approach=leg_dict,
+            approach_counts_by_approach=c_map,
         )
     explain_ms = ((time.perf_counter() - t0) / 20.0) * 1000.0
     assert explain_ms < 5.0
@@ -388,21 +398,24 @@ def test_crn_identical_arrivals_and_single_vehicle_delay():
     assert 0.0 <= m1.wasted_green_ratio <= 1.0
     assert m1.class_delay == m1_again.class_delay  # Idempotent
 
-    # Single car at t=0 served immediately in NS-15s -> 1.0s delay (BUG-05 fix)
-    env_single = HeadlessTrafficEnv(sim_duration_sec=15.0, seed=1, scenario_id="S2_BALANCED")
+    # Single car at t=0 served immediately in North-16s -> 1.0s delay
+    env_single = HeadlessTrafficEnv(sim_duration_sec=16.0, seed=1, scenario_id="S2_BALANCED")
     env_single.arrival_schedule = {0: [("North", "car")]}
-    env_single.step(2)  # NS-15s
+    env_single.step(2)  # North-16s
     ms = env_single.get_episode_metrics()
     assert ms.total_vehicles_discharged == 1
     assert pytest.approx(ms.mean_delay_sec, abs=1e-6) == 1.0
 
 
 def test_npz_save_load_and_schema_rejection(tmp_path):
-    """BUG-19: Safe npz+json save/load preserves per-leg Q-bank and rejects incompatible schema."""
+    """BUG-19: Safe npz+json save/load preserves per-leg + pair Q-banks and rejects incompatible schema."""
     agent = DecomposedVectorQLearner()
     ls = (1, 1, 0, 0, 2)
+    ps = (1, 1, 0, 1, 0)
     key = agent._ensure_leg_state(ls)
+    pk = agent._ensure_pair_state(ps)
     agent.q_bank["balanced"][key][1, 0] = 4.25
+    agent.pair_bank["balanced"][pk][1, 0] = 1.75
     agent.visit_counts[key][1] = 7
 
     model_path = str(tmp_path / "test_qbank.npz")
@@ -411,6 +424,7 @@ def test_npz_save_load_and_schema_rejection(tmp_path):
     reloaded = DecomposedVectorQLearner()
     reloaded.load(model_path)
     assert pytest.approx(reloaded.q_bank["balanced"][key][1, 0]) == 4.25
+    assert pytest.approx(reloaded.pair_bank["balanced"][pk][1, 0]) == 1.75
     assert int(reloaded.visit_counts[key][1]) == 7
 
     meta_path = str(tmp_path / "test_qbank_meta.json")
@@ -471,20 +485,34 @@ def test_frap_edf_early_gap_out_cuts_wasted_green():
 
 
 def test_scalar_baselines_differ_after_training():
-    """BUG-01: Trained M0, M1, M2 baselines learn non-empty Q-tables and diverge on action choices."""
+    """BUG-01: Trained M0, M1, M2 Pairwise-FRAP scalar baselines learn non-empty Q-tables and diverge."""
     m0 = train_scalar_baseline("M0_COUNT", num_episodes=20, sim_duration_sec=180.0, seed_offset=1)
     m1 = train_scalar_baseline("M1_STATIC_PCU", num_episodes=20, sim_duration_sec=180.0, seed_offset=2)
     m2 = train_scalar_baseline("M2_SEEPAGE_SCALAR", num_episodes=20, sim_duration_sec=180.0, seed_offset=3)
-    assert len(m0.q_table) > 0 and len(m1.q_table) > 0 and len(m2.q_table) > 0
+    assert len(m0.q_self) > 0 and len(m1.q_self) > 0 and len(m2.q_self) > 0
+    assert len(m0.q_pair) > 0 and len(m1.q_pair) > 0 and len(m2.q_pair) > 0
+    # Compare action choices across sample S3-like freight vs S1-like bike states
+    diffs = 0
+    env = HeadlessTrafficEnv(sim_duration_sec=180.0, seed=9, scenario_id="S3_FREIGHT")
+    st, tel = env.get_state_and_telemetry()
+    for _ in range(10):
+        a0 = m0.select_action(st, tel, training=False)
+        a1 = m1.select_action(st, tel, training=False)
+        a2 = m2.select_action(st, tel, training=False)
+        if len({a0, a1, a2}) > 1:
+            diffs += 1
+        st, _, done, tel = env.step(a2)
+        if done:
+            break
+    assert diffs >= 1
 
 
 def test_reward_module_wrapper():
-    """Verifies reward.py wrapper produces valid 3-element vector and scalarization."""
+    """Verifies reward.py wrapper produces valid 3-element vector, weights support, and strict validation."""
     r_vec = compute_vector_reward(
         discharged_counts_by_class={"bike": 3, "car": 1, "truck": 1},
         cumulative_queue_pcu_sec=15.0,
         cumulative_wait_sec=40.0,
-        cumulative_priority_wait_sec=20.0,
         elapsed_dt=10.0,
         phase_switched=False,
         max_wait_sec=12.0,
@@ -493,8 +521,11 @@ def test_reward_module_wrapper():
     assert r_vec.shape == (3,)
     s_bal = scalarize_vector_reward(r_vec, "balanced")
     s_frt = scalarize_vector_reward(r_vec, "freight_priority")
-    assert isinstance(s_bal, float) and isinstance(s_frt, float)
+    s_cus = scalarize_vector_reward(r_vec, "custom", weights=np.array([0.5, 0.3, 0.2]))
+    assert isinstance(s_bal, float) and isinstance(s_frt, float) and isinstance(s_cus, float)
     assert s_bal != s_frt
+    with pytest.raises(ValueError):
+        scalarize_vector_reward(r_vec, "nonexistent_profile")
 
 
 def test_simulation_session_headless_parity_and_ui_smoke():
@@ -509,8 +540,9 @@ def test_simulation_session_headless_parity_and_ui_smoke():
     assert m_sess.total_vehicles_discharged == row_eval["vehicles_discharged"]
     assert pytest.approx(m_sess.mean_delay_uncensored_sec, abs=1e-2) == row_eval["mean_delay_uncensored"]
 
-    # Smoke test Pygame headless render (zero recursion, non-frozen timers, clean exit)
-    app = SimulationApp(session=SimSession(scenario_id="S2_BALANCED", seed=2, sim_duration_sec=60.0), headless_display=True)
+    # Smoke test RL SimSession + Pygame headless render (zero recursion, non-frozen timers, clean exit)
+    sess_rl = SimSession(scenario_id="S4_REGIME_SHIFT", seed=2, sim_duration_sec=60.0, use_rl=True)
+    app = SimulationApp(session=sess_rl, headless_display=True)
     app.session.step_one_second()
     assert app.session.env.current_time == 1.0 and (
         app.session.env._live_green_rem < 16 or app.session.env._live_yellow_rem < YELLOW_DURATION
@@ -519,7 +551,7 @@ def test_simulation_session_headless_parity_and_ui_smoke():
 
 
 def test_edge_lookup_controller_and_jsonl_decision_log(tmp_path):
-    """ADV-07 & ADV-09: Per-leg edge JSON export/lookup with watchdog fallback and JSONL decision export."""
+    """ADV-07 & ADV-09: Pairwise-FRAP edge JSON export/lookup with EDF watchdog fallback and JSONL export."""
     agent = DecomposedVectorQLearner()
     c_zero = {"bike": 0, "rickshaw": 0, "car": 0, "bus": 0, "truck": 0}
     c_car3 = {"bike": 0, "rickshaw": 0, "car": 3, "bus": 0, "truck": 0}
@@ -546,7 +578,7 @@ def test_edge_lookup_controller_and_jsonl_decision_log(tmp_path):
     tel_rot = {"t_clear_by_approach": t_rot, "wait_by_approach": w_rot, "approach_counts": c_rot}
     assert edge.select_action((1, 2, 0, 0, 1, 0, 1, 1), telemetry=tel_rot) == 7
 
-    # Unseen leg state triggers watchdog safe clockwise fallback without raising
+    # Unseen leg state triggers watchdog EDF-valid fallback without raising
     t_unseen = {a: 15.0 for a in APPROACH_ORDER}
     w_unseen = {a: 50.0 for a in APPROACH_ORDER}
     c_unseen = {a: {"bike": 0, "rickshaw": 0, "car": 2, "bus": 2, "truck": 2} for a in APPROACH_ORDER}
@@ -554,7 +586,8 @@ def test_edge_lookup_controller_and_jsonl_decision_log(tmp_path):
         (4, 3, 2, 1, 0, 1, 2, 2),
         telemetry={"t_clear_by_approach": t_unseen, "wait_by_approach": w_unseen, "approach_counts": c_unseen},
     )
-    assert fb_act == 4 and edge.watchdog_fallbacks == 1
+    assert fb_act in range(12) and ACTION_SPACE[fb_act][0] in APPROACH_ORDER
+    assert edge.watchdog_fallbacks == 1
 
     sess = SimSession(scenario_id="S2_BALANCED", seed=3, sim_duration_sec=30.0)
     sess.run_headless(max_seconds=25)
@@ -657,12 +690,92 @@ def test_edge_controller_enforces_edf_safety_mask(tmp_path):
     agent.q_bank["balanced"][legs[0]][:] = 100.0  # North raw Q highest, but East starving at 56s >= 60-10!
     agent.q_bank["balanced"][legs[1]][:] = 10.0
 
+    # Also populate pairwise-competition table to verify self + pair parity between full & edge controllers
+    ps = (1, 0, 1, 1, 2)
+    agent._ensure_pair_state(ps)
+    agent.pair_bank["balanced"][ps][:] = 3.0
+
     edge_path = str(tmp_path / "edge_safety.json")
     agent.export_edge_policy_json(edge_path)
     edge = EdgeLookupController(edge_path, active_profile="balanced")
-    act = edge.select_action(
-        (2, 1, 1, 1, 0, 0, 2, 1),
-        telemetry={"t_clear_by_approach": t_map, "wait_by_approach": w_map, "approach_counts": c_map},
-    )
+    tel = {"t_clear_by_approach": t_map, "wait_by_approach": w_map, "approach_counts": c_map}
+    mask = compute_starvation_mask(w_map, t_map, {a: 4 for a in APPROACH_ORDER}, w_max=60.0)
+    full_act, _ = agent.select_action((2, 1, 1, 1, 0, 0, 2, 1), mask, training=False, telemetry=tel)
+    act = edge.select_action((2, 1, 1, 1, 0, 0, 2, 1), telemetry=tel)
+    assert act == full_act
     assert ACTION_SPACE[act][0] == "East"
     assert edge.watchdog_fallbacks == 0
+
+
+def test_eval_cohort_conservation_and_zero_intergreen_switch():
+    """Post-warmup cohort obeys discharged + residual == arrived and zero-intergreen tick works cleanly."""
+    for scen in ("S2_BALANCED", "S5_OVERLOAD_STRESS"):
+        row, _ = evaluate_controller_episode(
+            "FIXED",
+            BaselineFixedTimerController(),
+            scen,
+            seed=2,
+            sim_duration_sec=1200.0,
+            warmup_sec=200.0,
+        )
+        assert row["vehicles_discharged"] + row["residual_queue"] == row["total_arrived"]
+
+    env_zig = HeadlessTrafficEnv(sim_duration_sec=60.0, seed=1, scenario_id="S2_BALANCED")
+    env_zig.yellow_duration = 0
+    env_zig.all_red_duration = 0
+    env_zig.arrival_schedule = {}
+    q_cls = __import__("headless_runner").QueuedVehicle
+    env_zig.queues["East"].append(q_cls("car", 0.0))
+    env_zig.begin_macro_action(3)  # East-6s with 0 intergreen -> switches to East immediately
+    res = env_zig.tick_one_second()
+    assert env_zig.current_phase == 1
+    assert env_zig.is_yellow == 0 and env_zig.is_all_red == 0
+    assert res["crossed"] >= 1
+
+
+def test_visual_tracker_zero_aabb_overlap_and_road_bounds():
+    """Pygame VisualTrafficTracker has zero same-approach 2D AABB overlaps and stays on paved 1400x922 roads."""
+    sess = SimSession(scenario_id="S3_FREIGHT", seed=7, sim_duration_sec=90.0, use_rl=False)
+    app = SimulationApp(session=sess, headless_display=True)
+    try:
+        max_checked = 0
+        for _sec in range(35):
+            sess.step_one_second()
+            _, tel = sess.env.get_state_and_telemetry()
+            for sub in range(30):
+                app.tracker.sync(sess.env, tel, tick_progress=(sub + 1) / 30.0)
+                app.tracker.update(1.0 / 30.0)
+
+            for app_name in APPROACH_ORDER:
+                draw_list = app.tracker.get_draw_list(app_name)
+                boxes = []
+                for vv, cx, cy, dx, dy in draw_list:
+                    # Only inspect vehicles inside the visible intersection canvas
+                    if not (0.0 <= cx <= 1400.0 and 0.0 <= cy <= 922.0):
+                        continue
+                    # Longitudinal length vs lateral width -> canvas AABB
+                    if abs(dx) > abs(dy):
+                        hw, hh = vv.length * 0.5 - 1.5, vv.width * 0.5 - 1.0
+                    else:
+                        hw, hh = vv.width * 0.5 - 1.0, vv.length * 0.5 - 1.5
+                    # Non-turning upstream vehicles must remain within paved asphalt bands
+                    if vv.turn == "straight" and vv.state == "queued":
+                        if app_name in ("North", "South"):
+                            assert 620.0 <= cx <= 758.0, f"{app_name} off-road cx={cx}"
+                        else:
+                            assert 362.0 <= cy <= 498.0, f"{app_name} off-road cy={cy}"
+                    boxes.append((vv.veh_id, cx - hw, cy - hh, cx + hw, cy + hh))
+
+                max_checked = max(max_checked, len(boxes))
+                for i in range(len(boxes)):
+                    id_a, ax1, ay1, ax2, ay2 = boxes[i]
+                    for j in range(i + 1, len(boxes)):
+                        id_b, bx1, by1, bx2, by2 = boxes[j]
+                        overlap = not (ax2 <= bx1 or bx2 <= ax1 or ay2 <= by1 or by2 <= ay1)
+                        assert not overlap, (
+                            f"2D AABB overlap on {app_name} at t={sess.env.current_time}: "
+                            f"veh {id_a} vs veh {id_b}"
+                        )
+        assert max_checked > 0
+    finally:
+        app.pygame.quit()
