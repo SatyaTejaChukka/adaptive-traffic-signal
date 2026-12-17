@@ -1,75 +1,93 @@
-# SeepageRL (`Seepage-Pairwise-FRAP-EDF`): Parametric Seepage-Aware Multi-Objective Traffic Signal Control with Model-Relative Counterfactual Analysis
+# SeepageRL: Parametric Seepage-Aware Multi-Objective Signal Control Under Heterogeneous Flow and SUMO Sublane Cross-Validation
 
-**Study Scope:** Empirical Synthetic-Benchmark Study (`docs/research_decisions.md`, `artifacts/exploratory/README.md`)  
-**Code & Reproducibility:** `SatyaTejaChukka/adaptive-traffic-signal` (`experiments/run_manifest.json`)
+**Study Scope:** Synthetic Benchmark Study + Optional Eclipse SUMO (`SL2015`) Sublane Cross-Simulation ([`docs/research_decisions.md`](research_decisions.md))  
+**Canonical Evidence Bundle:** [`artifacts/runs/v6_sumo_clean/manifest.json`](../artifacts/runs/v6_sumo_clean/manifest.json) (`schema_version = "6.0.0"`)  
+**Exploratory Precursor (`v5.0.0`):** Preserved frozen under `models/` and `experiments/` ([`artifacts/exploratory/README.md`](../artifacts/exploratory/README.md))
 
 ---
 
 ## Abstract
 
-Reinforcement learning (RL) traffic signal controllers built for lane-disciplined homogeneous traffic degrade significantly under heterogeneous, non-lane-disciplined urban conditions with high two-wheeler shares, heavy freight vehicles, and turning conflict constraints. We present **SeepageRL** (`Seepage-Pairwise-FRAP-EDF`), a lightweight, CPU-executable three-layer tabular control benchmark operating on a protected 4-phase single-approach controller with adaptive Early Gap-Out (`3-6s`, `4-11s`, `5-16s`). SeepageRL integrates: (1) a parametric per-approach three-stage clearance estimator $T_{\text{clear}}$ embedded in a FRAP-inspired linearly additive pairwise-competition state factorization (`193` visited self-leg states + `270` visited pair-competition states); (2) a 4-profile reward-decomposed Vector Q-Bank trained with Normalized LMS Expected-SARSA and continuous-time SMDP integral discounting (`dt_smdp`) over orthogonal objectives (`Commuter`, `Fairness`, `Freight`), enabling instantaneous (`0.00043 ms`) zero-retraining Generalized Policy Improvement (GPI) weight switching under a predictive heuristic Earliest-Deadline-First (EDF) starvation mask targeting $W_{\text{target}} = 60\text{ s}$; and (3) model-relative counterfactual boundary introspection providing exact algebraic component attributions, exact 2D Simplex$^3$ convex polygon clipping weight-shift distances, and joint 4-leg model-predicted vehicle tipping searches in `2.08 ms` with **`100.0%` stored-policy decision-flip consistency across `200` audited states (`40/40` verified)**. Evaluated in our synthetic 1-second discrete simulator across `1,500` paired Common Random Number (CRN) runs (`10` controllers $\times$ `5` scenarios $\times$ `30` disjoint test seeds) under matched `2,500`-episode training budgets, SeepageRL reduces mean uncensored delay by `38.1%–78.8%` vs. fixed-time control (`28.18s` vs. `133.12s` in heavy freight `S3`, $p_{\text{Holm}} < 10^{-5}$) and `34.9%–45.0%` vs. lag-adjusted Webster splits (`p_Holm < 10^-5`), significantly beats queue-actuated, raw-count, and static-PCU Pairwise-FRAP baselines across `S1–S4`, matches single-objective `M2_SEEPAGE_SCALAR` (`p_Holm >= 0.17`), cuts tail $W_{\max}$ up to `12.9s` vs. unmasked `M3`, and compiles to a `168 KB` (`172,015 B`) pure-Python JSON edge controller (`0.233 ms` lookup).
+Lane-disciplined traffic signal controllers overlook lateral filtering ("parametric seepage") by two-wheelers (`bike`, `rickshaw`) and startup inertia induced by heavy vehicles (`bus`, `truck`). This manuscript evaluates **SeepageRL** (`v6.0.0`), a modular signal-control research benchmark over a single-approach protected 4-phase intersection (`North`, `East`, `South`, `West`) with adaptive Early Gap-Out (`3–6s`, `4–11s`, `5–16s`) and strict `3s` Yellow + `2s` All-Red intergreens governed by an independent hardware `LegalPhaseShield`. Under our verified immutable pipeline (`artifacts/runs/v6_sumo_clean/`), we calibrate and evaluate an interpretable **Pairwise-FRAP Multi-Objective SMDP Controller** (`PAIRWISE_FRAP_MORL`, unbiased non-positive costs `r <= 0`, `heavy_freight_priority` schema, decoupled `HeuristicEDFScheduler`, conditional `[p10, p50, p90]` counterfactual diagnostics, and a `194.9 KB` SHA256-verified pure-JSON edge runtime) alongside tabular raw-count (`TABULAR_E0`), unmasked FRAP (`PAIRWISE_FRAP_UNMASKED`), `FIXED`, lag-adjusted `WEBSTER`, queue-pressure proxy (`QUEUE_PRESSURE_PROXY`), and continuous `44`-dim `DQN_E2` baselines across `1,200`-episode trainings (`3` seed offsets), `30` disjoint test seeds (`S1–S5`), `15`-point weight simplex evaluation, and `45` independent Eclipse SUMO `1.29.0` Sublane (`SL2015`) closed-loop TraCI runs (`240s`). Across undersaturated synthetic scenarios (`S1–S4`, `900s` horizon), `PAIRWISE_FRAP_MORL` (`26.18 ± 5.31s` uncensored delay) cuts delay substantially relative to `FIXED` (`48.83 ± 23.02s`), `WEBSTER` (`36.98 ± 8.00s`), unmasked `PAIRWISE_FRAP_UNMASKED` (`35.01 ± 12.40s`, cutting starved counts from `52.75` to `12.50`), and `TABULAR_E0` (`28.66 ± 4.78s`, all $p_{\text{Holm}} < 10^{-4}$), while continuous `DQN_E2` (`22.93 ± 4.04s`) and exact-queue `QUEUE_PRESSURE_PROXY` (`25.31 ± 5.39s`) retain lower mean delay, exposing an explicit **interpretability-and-footprint vs. coarse-discretization tradeoff**. In `24` SUMO Sublane discharge trials, parametric clearance fitting reaches test `RMSE = 0.921s, R² = 0.777` (`PI80 = 1.00`), while closed-loop SUMO transfer (`41.71s–44.81s` across controllers, `0` shield blocks) reveals a measurable sim-to-sim domain gap where zero-shot synthetic RL loses its undersaturated delay lead against `QUEUE_PRESSURE_PROXY` (`41.71s`) and `FIXED` (`42.71s`).
 
 ---
 
-## 1. Introduction
+## 1. Scope & Research Governance
 
-Urban intersections across South and Southeast Asia exhibit non-lane-disciplined heterogeneous flow: motorcycles (`bike`) and auto-rickshaws (`rickshaw`) seep laterally during red intervals to gather at the stop-line box and burst out at green onset ($S_{\text{burst}} = 3.60\text{ veh/s}$), whereas heavy buses and trucks block lateral channels ($\rho_{\text{HV}}$) and induce startup inertia lag ($\tau_{\text{lag}}$). Simultaneously, avoiding permissive right/left-turn collisions on four-arm intersections without dedicated protected left-turn sub-phases motivates protected 4-phase split control (`North`, `East`, `South`, `West` dynamically scheduled on demand) combined with Early Gap-Out to limit fixed intergreen waste (`3s` Yellow + `2s` All-Red).
-
-Building on prior FRAP phase-competition factorization (Zheng et al., 2019), multi-objective GPI (Barreto et al., 2017), and action-masked traffic safety control, SeepageRL integrates three engineering components in `120.1 KB` compressed `.npz` (`168.0 KB` pure-JSON edge export):
-1. **Pillar 1 — Conservation-Preserving Parametric Seepage Estimator & Pairwise-FRAP State (`rl_state.py`):** Per-leg three-stage parametric $T_{\text{clear}}$ estimator strictly conserving two-wheelers across $\alpha_{\text{seep}} \in [0, \alpha_{\max}]$, compressed into phase-invariant self states `(is_curr, b_t, b_w, dom, rel_p)` and ordered pairwise opponent states `(is_curr_d, b_t_d, b_w_d, opp_b_t_q, opp_b_w_q)` with `LEG_CLEAR_TIME_CUTOFFS = (0.0, 2.5, 6.0, 11.0)`, `LEG_WAIT_TIME_CUTOFFS = (12.0, 26.0, 40.0)`, and `PAIR_OPP_CLEAR_CUTOFFS = (0.0, 6.0)`. Note that discretized leg/pair states act as an aggregated partial observation of the richer simulator queue state.
-2. **Pillar 2 — Additive Pairwise Vector Q-Learning, GPI & Heuristic EDF Mask (`rl_agent.py`):** Linear additive $Q_m = Q_m^{\text{self}} + \frac{1}{3}\sum_{q \neq d} C_m^{\text{pair}}$ updated via Normalized LMS (`0.75 * alpha` / `0.25 * alpha`) across $M=4$ canonical preference vectors (`balanced`, `commuter_priority`, `freight_priority`, `emergency_corridor`—where the fourth acts as a `[0.05, 0.10, 0.85]` high-freight weight prior without separate emergency-vehicle arrivals) with per-profile visit counts, continuous-time SMDP integral discounting `dt_smdp` (`GAMMA = 0.90`), and a unified pure-Python heuristic EDF deadline mask targeting bounded envelope $W_{\text{target}} = 60.0\text{ s}$.
-3. **Pillar 3 — Model-Relative Counterfactual Boundary Introspection (`counterfactual_explainer.py`):** Exact 2D Simplex$^3$ polygon clipping across stored rival heads (`_min_cgpi_simplex_distance`), exact signed component contributions summing to $\Delta Q$, and true joint 4-leg model-predicted vehicle tipping search (`_find_joint_vehicle_flip`) conditioned on the parametric $T_{\text{clear}}$ estimator and stored Q-bank.
+Per [`docs/research_decisions.md`](research_decisions.md):
+1. **Synthetic + Independent Cross-Simulator Scope (No Field CCTV Claim):** Roadside trajectory data remain unavailable (`data/README.md`). Literature parameter priors (`configs/literature_parameters.json`; Anusha, Verma & Kavitha 2013; IRC:106) and Eclipse SUMO `1.29.0` Sublane (`SL2015`) calibration establish inter-model structural alignment rather than field validation.
+2. **Intersection & Phasing Scope:** Single isolated four-arm intersection, single-approach protected phases (`North, East, South, West`), turning intent logged without turn-lane/pedestrian sub-models.
+3. **Safety vs. Fairness Separation:** `LegalPhaseShield` (`src/seepagerl/control/shield.py`) strictly enforces intergreen and duration bounds using `SignalState` alone. `HeuristicEDFScheduler` (`src/seepagerl/control/fairness.py`) enforces `W_target = 60.0s` as an empirical wait-priority policy (`case_a_deadline_critical`, `case_b_lookahead`, `case_c_infeasible_relaxation`) without claiming a zero-starvation formal guarantee.
+4. **Honest Terminology:** `QUEUE_PRESSURE_PROXY` denotes our sink-only queue-pressure score (deferring Varaiya 2013 network Max-Pressure until downstream queues exist). `heavy_freight_priority` replaces legacy `emergency_corridor` (preserving a backward-compatible read alias) because emergency preemption is not modeled.
 
 ---
 
-## 2. Methodology
+## 2. Methodology (`src/seepagerl/`)
 
-### 2.1 Pillar 1: Per-Leg Seepage Clearance ($T_{\text{clear}}$) & Pairwise-FRAP Encoding
-For each approach leg $d \in \{\text{North}, \text{East}, \text{South}, \text{West}\}$:
-$$\rho_{\text{HV},d} = \min\left(1.0, \, \frac{N_{\text{bus},d} + N_{\text{truck},d}}{\max(1, N_{\text{total},d})} \cdot \beta_{\text{block}}\right), \qquad \alpha_{\text{seep},d} = \alpha_{\max} \left(1 - e^{-t_{\text{red},d}/\tau_{\text{seep}}}\right)\left(1 - \rho_{\text{HV},d}\right)$$
+### 2.1 Conservation-Preserving Parametric Seepage Estimator & Encoders
+For each incoming approach $d \in \{\text{North}, \text{East}, \text{South}, \text{West}\}$:
+$$\rho_{\text{HV},d} = \min\left(1.0, \, \frac{N_{\text{bus},d} + N_{\text{truck},d}}{\max(1, N_{\text{total},d})} \cdot \beta_{\text{block}}\right), \qquad \alpha_{\text{seep},d} = \alpha_{\max}\left(1 - e^{-t_{\text{red},d}/\tau_{\text{seep}}}\right)\left(1 - \rho_{\text{HV},d}\right)$$
 $$N_{\text{seep},d} = \alpha_{\text{seep},d}(N_{\text{bike},d} + 0.5 N_{\text{rickshaw},d}), \qquad T_{\text{clear}}(d) = \frac{N_{\text{seep},d}}{S_{\text{burst}}} + \tau_{\max}\left(1 - e^{-\lambda_{\text{HV}}(N_{\text{bus},d}+N_{\text{truck},d})}\right) + \frac{\text{PCU}_{\text{platoon},d}}{S_{\text{sat}}}$$
-Each leg $d$ maps to `5`-bucket clearance $b_{T,d}$, `4`-bucket wait $b_{W,d}$, class dominance $\text{dom}_d \in \{0,1,2\}$, current-phase flag $\text{is\_curr}_d \in \{0,1\}$, and relative PCU rank $\text{rel\_p}_d \in \{0,1,2\}$ ($360$ self states), coupled with $3$ ordered opponent competition pairs `(is_curr_d, b_t_d, b_w_d, opp_b_t_q, opp_b_w_q)` ($480$ pair states).
+Three strictly observation-driven encoders (`src/seepagerl/control/features.py`) consume `Observation` only without seeing simulator truth (`arrival_schedule` / `jitter_schedule`):
+- **`E0CountPCUEncoder`:** Non-pairwise aggregate counts/PCU baseline (`TABULAR_E0`).
+- **`E1PairwiseFRAPEncoder`:** Per-leg tuple `(is_curr, b_t, b_w, dom, rel_p)` paired with three opponent competition tuples `(is_curr_d, b_t_d, b_w_d, opp_b_t_q, opp_b_w_q)`.
+- **`E2ContinuousEncoder`:** `44`-dimensional continuous vector (`queue_counts`, wait summaries, clear times, signal state) powering `DQN_E2`.
 
-### 2.2 Pillar 2: Orthogonal Pairwise Vector Q-Learning, C-GPI, and Predictive Multi-Leg EDF Masking
-The SMDP integral reward vector $\mathbf{r}_t = [r_{\text{commuter}}, r_{\text{fairness}}, r_{\text{freight}}]^\top \in \mathbb{R}^3$ applies continuous-time integral scaling $dt_{\text{smdp}} = \frac{1 - \gamma^{\Delta t/5}}{1 - \gamma}$ ($\gamma = 0.90$, baselines `(2.5, 5.5, 2.5)`) so value estimates remain unbiased across `6s`/`11s`/`16s` action durations and intergreen transitions. Under any preference vector $\mathbf{w} \in \Delta^2$:
-$$a^* = \arg\max_{a=(d,k) \in \{0..11\}} \left( \max_{m \in \{1..4\}} \mathbf{w}^\top \left[\mathbf{Q}_m^{\text{self}}(s_{t,d}, k) + \frac{1}{3}\sum_{q \neq d} \mathbf{C}_m^{\text{pair}}(p_{t,d,q}, k)\right] + \mathcal{M}_{\text{EDF}}(s, a) \right)$$
-where $\mathcal{M}_{\text{EDF}}(s,a)$ prunes empty legs and simulates serving occupied competing legs sorted by earliest waiting-time deadline (`W_target - 2.0s`, critical window at `W_target - 10.0s`), with deadlock-free fallback to the most starved occupied leg.
-
----
-
-## 3. Experimental Setup
-
-- **Unified 1-Second Core & Strict Splits:** `HeadlessTrafficEnv` uses pre-generated action-independent CRN arrivals (`arrival_rng(seed)`), non-eval warm-up cohort flagging (`warmup_sec = 300s`, episode `1,800s`), same-phase green continuation flow continuity, and strictly disjoint `TRAIN_SEEDS` (`100001..101000`), `VAL_SEEDS` (`50001..50020`), and `TEST_SEEDS` (`1..30`).
-- **Matched Training & Baselines (`10` Controllers):** All trained models (`M0_COUNT`, `M1_STATIC_PCU`, `M2_SEEPAGE_SCALAR` on identical Pairwise-FRAP-EDF tabular architecture, `M3_VECTOR_UNMASKED`, `M4_FULL_PROPOSED`, `DQN_BASELINE`, `SPECIALIST_COMMUTER`, `SPECIALIST_FREIGHT`) receive equal **`2,500` training episodes** (`900s` duration) without oracle profile hints in `benchmark_results.csv`. Classical baselines are `FIXED` (`11s` round-robin), lag-adjusted `WEBSTER` cycle splits capped cleanly at `MAX_GREEN_DURATION = 16s`, and hysteresis `QUEUE_ACTUATED`. `DQN_BASELINE` uses an 18-feature continuous state vector, `ReLU` 48-unit MLP, Adam optimizer, Polyak target network ($\tau=0.02$), terminal `done` gating, and the identical EDF starvation mask.
+### 2.2 Unbiased SMDP Cost Objective, Negative-Cost Anchor & Decoupled Control
+Legacy positive-offset reward formulations inflated idle phase extension. Canonical `v6` objectives (`src/seepagerl/control/objectives.py`) enforce strictly non-positive costs (`r_t <= 0.0` across `commuter`, `fairness`, `freight` heads) with exact elapsed-time discounting $\gamma_{\text{eff}} = \gamma^{\Delta t / 5.0}$ (`GAMMA = 0.90`, `done=True -> 0.0`). Because `0.0`-initialized unvisited tabular entries under non-positive costs act optimistically, `TabularE0SMDPController` and `PairwiseFRAPSMDPController` track per-profile visit bitmasks and update targets via an empirical `running_v_anchor` over visited states while gating evaluation strictly to visited feasible actions (failing closed to `QUEUE_PRESSURE_PROXY` if unseen).
 
 ---
 
-## 4. Results & Discussion
+## 3. Verification Results (`artifacts/runs/v6_sumo_clean/`)
 
-### 4.1 Main Benchmark & Ablation (`30` Paired Test Seeds, `1,500` Runs)
+### 3.1 SUMO Sublane (`SL2015`) Calibration (`fig_c3_sumo_calibration.png`)
+![SUMO Sublane Calibration](../artifacts/runs/v6_sumo_clean/figures/fig_c3_sumo_calibration.png)
 
-| Model | `S1_2W_SURGE` Delay | `S2_BALANCED` Delay | `S3_FREIGHT` Delay | `S4_REGIME_SHIFT` Delay | Mean $W_{\max}$ (`S1`/`S2`/`S3`/`S4`, s) | Starved Share (`S1`/`S2`/`S3`/`S4`) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `FIXED` | 29.86s | 70.01s | 133.12s | 47.27s | 110.9 / 286.6 / 435.6 / 228.7 | 0.048 / 0.425 / 0.641 / 0.210 |
-| `WEBSTER` (cap 16s) | 28.40s | 40.99s | 51.20s | 38.18s | 101.7 / 135.8 / 169.4 / 138.7 | 0.032 / 0.220 / 0.327 / 0.186 |
-| `QUEUE_ACTUATED` | 19.52s | 28.53s | 31.99s | 24.14s | 66.3 / 80.0 / 86.5 / 79.3 | 0.004 / 0.046 / 0.086 / 0.035 |
-| `M0_COUNT` | 19.14s | 26.62s | 31.24s | 24.08s | 58.3 / 79.1 / 86.1 / 81.5 | 0.0001 / 0.026 / 0.063 / 0.028 |
-| `M1_STATIC_PCU` | 18.82s | 26.78s | 30.93s | 23.72s | 58.3 / 77.8 / 87.2 / 82.3 | 0.0003 / 0.023 / 0.058 / 0.027 |
-| `M2_SEEPAGE_SCALAR` | 18.47s | 25.24s | 28.16s | 22.49s | 57.4 / 75.9 / 79.4 / 75.9 | 0.0001 / 0.018 / 0.040 / 0.019 |
-| `M3_VECTOR_UNMASKED` | **18.40s** | 25.05s | **26.77s** | **21.80s** | 57.9 / 81.9 / 90.4 / 82.8 | 0.0003 / 0.019 / 0.035 / 0.015 |
-| `DQN_BASELINE` (EDF) | 18.59s | **24.86s** | 27.39s | 22.35s | **54.8 / 71.4 / 76.9 / 72.9** | **0.0000 / 0.010 / 0.030 / 0.015** |
-| `EDGE_JSON_M4` | 18.50s | 25.77s | 28.28s | 22.17s | 57.7 / 76.0 / 77.7 / 72.3 | 0.0004 / 0.021 / 0.039 / 0.015 |
-| **`M4_FULL_PROPOSED`** | **18.49s** | **25.64s** | **28.18s** | **22.09s** | **57.7 / 75.7 / 77.6 / 72.1** | **0.0004 / 0.020 / 0.038 / 0.015** |
+Across `24` controlled queued-release trials (`12` train, `6` val, `6` held-out test) using Eclipse SUMO `1.29.0` (`--lateral-resolution 0.2`, `lcPushy = 0.35/0.25`, `departSpeed="0"`):
+- Fitted parameters: `s_burst = 1.200`, `s_sat = 1.391`, `alpha_max = 0.232`, `tau_lag_max = 2.060`, `beta_block = 3.000`.
+- Held-out **test fit (`n=6`)**: `MAE = 0.722s`, `RMSE = 0.921s`, `R² = 0.777`, empirical `PI80` coverage `1.00` (train `RMSE = 0.782s, R² = 0.849`; val `RMSE = 0.741s, R² = 0.880`).
+- **Caveat:** Parameter standard errors remain large (`s_burst ± 15.91`, `beta_block ± 16.05`) under `n=12` small-sample discharge collinearity, yielding conservative bootstrap intervals.
 
-Across `S1..S4`, `M4_FULL_PROPOSED` significantly beats `FIXED`, `WEBSTER`, `QUEUE_ACTUATED`, `M0_COUNT`, and `M1_STATIC_PCU` ($p_{\text{Holm}} \le 0.0005$) and preserves exact statistical parity with `M2_SEEPAGE_SCALAR` ($p_{\text{Holm}} \ge 0.17$) and `EDGE_JSON_M4` ($p_{\text{Holm}} \ge 0.17$). Under sustained oversaturation (`S5_OVERLOAD_STRESS`, target $V/C \approx 1.24$), `M4_FULL_PROPOSED` achieves `234.58s` delay (`W_max=441.8s`, `0.411 veh/s`), outperforming `FIXED` (`413.57s`), `WEBSTER` (`260.01s`), `QUEUE_ACTUATED` (`242.95s`), `M0/M1` (`240.63s/241.26s`), and `DQN_BASELINE` (`235.39s`), while demonstrating the throughput-vs-fairness trade-off against unmasked `M3_VECTOR_UNMASKED` (`90.61s`, `0.520 veh/s`, `69.3%` starved share vs `94.7%`).
+### 3.2 Held-Out Synthetic Test Benchmark (`fig_e_test_ablation.png`)
+![Held-out Test Benchmark](../artifacts/runs/v6_sumo_clean/figures/fig_e_test_ablation.png)
 
-### 4.2 Disjoint Validation, Zero-Retraining Switch, Blind Robustness & Interpretability
-- **Validation Seeds (`VAL_SEEDS 50001..50020`, `experiments/validation_check.json`):** `S1=18.895s`, `S2=26.493s`, `S3=29.309s`, `S4=22.103s` confirm zero overfitting to `TEST_SEEDS`. Five independent `2,500`-ep training seeds span `25.837s–27.011s` (`mean = 26.480s`, `SD = 0.478s`).
-- **Zero-Retraining C-GPI vs. 2,500-Ep Specialists (`S2_BALANCED`, `VAL_SEEDS[:10]`):** Instantaneous profile switching shifts HV vs. two-wheeler delay smoothly (`canonical_balanced = 27.011s [bike 25.26s, HV 30.28s]`, `canonical_commuter = 26.791s [bike 24.97s, HV 30.29s]`, `canonical_freight = 25.773s [bike 24.89s, HV 26.96s]`, `canonical_emergency = 26.495s`), with `canonical_commuter` outperforming retrained `SPECIALIST_COMMUTER` (`27.591s`, `bike 25.13s`) and `canonical_freight` staying within `0.44s–0.61s` of `SPECIALIST_FREIGHT` (`25.334s`, `HV 26.35s`) with zero retraining.
-- **True Blind Perturbation & Stochastic Jitter Robustness (`S2_BALANCED`):** While the controller observes nominal `SeepageParams()` only, environment shifts yield `27.011s` nominal, `27.924s` low-seepage (`alpha_max=0.45, beta_block=2.0`), `27.320s` under `+15%` unobserved discharge jitter, `27.757s` under `+25%` jitter, `20.819s` at `+20%` capacity flow, and `79.861s` when capacity drops `-20%`.
-- **Counterfactual Fidelity, Latency & Footprint:** **`100.0%` joint decision-flip fidelity across `200` audited states (`40/40` flips verified)**, `0.00043 ms` profile switch, `0.170 ms` action selection, `0.233 ms` pure-Python edge JSON lookup, `2.077 ms` full counterfactual explanation, `120.1 KB` (`122,964 B`) compressed `.npz` (`193` self + `270` pair keys), and `168.0 KB` (`172,015 B`) pure-Python `seepage_edge_policy.json`.
+All `4` learned architectures (`TABULAR_E0`, `PAIRWISE_FRAP_MORL`, `PAIRWISE_FRAP_UNMASKED`, `DQN_E2`) trained identically for `1,200` episodes across `3` seed offsets (`0, 1, 2`) and evaluated against `FIXED`, lag-adjusted `WEBSTER` (`MAX_GREEN = 16s`), and `QUEUE_PRESSURE_PROXY` over `30` paired CRN `TEST_SEEDS` (`900s` horizon, `120s` warmup):
 
-### 4.3 Limitations & Honest Trade-offs
-1. **Discrete Quantization vs. Continuous Neural Approximation:** Under matched `2,500`-episode training, continuous 18-feature `DQN_BASELINE` equipped with our EDF mask lowers undersaturated `S2`/`S3` mean delay by `0.78s–0.80s` relative to bucketed tabular `M4_FULL_PROPOSED` ($p_{\text{Holm}} \le 0.0086$), while `M4` matches or slightly betters `DQN` in `S1`, `S4`, and `S5`. Tabular `Seepage-Pairwise-FRAP-EDF` trades that `~0.8s` continuous approximation edge in `S2/S3` for sub-microsecond multi-objective C-GPI weight switching (`0.00043 ms`), exact 2D Simplex counterfactuals with `100%` flip fidelity, and `168 KB` pure-Python JSON deployment without neural inference dependencies.
-2. **Bounded Starvation Target vs. Zero-Violation Invariant under 4-Phase Split Phasing:** Because 4-phase switching incurs `5s` intergreen per approach switch (`20s/cycle` clearance overhead), $W_{\text{target}} = 60.0\text{ s}$ operates as a high-compliance starvation-mitigation target envelope (`S1` mean `W_max = 57.7s`, `0.04%` starved; `S2` `2.02%`) rather than a strict `0%` hard invariant during correlated heavy-vehicle surges (`S3` `3.78%` starved).
-3. **Simulation Fidelity:** All evaluations use our 1-second macroscopic-platoon/seepage simulator; micro-simulator cross-validation (e.g., SUMO sublane model) and field loop/camera calibration remain future work.
+| Controller | `S1_2W_SURGE` (s) | `S2_BALANCED` (s) | `S3_FREIGHT` (s) | `S4_REGIME_SHIFT` (s) | `S1–S4` Mean ± SD (s) | `S1–S4` $W_{\max}$ (s) | `S1–S4` Starved | `S5_OVERLOAD` (s) | Mean Ctrl (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `FIXED` | 28.17 | 51.10 | 80.44 | 35.60 | 48.83 ± 23.02 | 164.19 | 82.44 | 210.40 | 0.006 |
+| `WEBSTER` (cap 16s) | 27.89 | 38.03 | 47.04 | 34.97 | 36.98 ± 8.00 | 112.44 | 58.50 | 140.70 | 0.008 |
+| `PAIRWISE_FRAP_UNMASKED` | 21.19 | 41.20 | 49.15 | 28.49 | 35.01 ± 12.40 | 122.42 | 52.75 | **109.24** | 0.534 |
+| `TABULAR_E0` | 23.09 | 30.42 | 34.28 | 26.85 | 28.66 ± 4.78 | 76.02 | 15.01 | 129.46 | 0.154 |
+| **`PAIRWISE_FRAP_MORL`** | **19.83** | **29.08** | **31.99** | **23.80** | **26.18 ± 5.31** | **73.70** | **12.50** | 128.46 | 0.693 |
+| `QUEUE_PRESSURE_PROXY` | 19.10 | 27.80 | 31.55 | 22.79 | 25.31 ± 5.39 | 71.79 | 8.88 | 127.14 | 0.124 |
+| **`DQN_E2`** (`44`-dim) | **18.30** | **25.03** | **27.27** | **21.12** | **22.93 ± 4.04** | **64.36** | **3.91** | 125.16 | 0.252 |
+
+**Paired Hypothesis Outcomes (`paired_statistics.csv`):**
+- **H1 / H2 (Classical Baselines & Pairwise-FRAP vs. `E0`):** Confirmed. `PAIRWISE_FRAP_MORL` reduces delay relative to `FIXED` (`-22.65s` across `S1–S4`, `-48.45s` in `S3_FREIGHT`), `WEBSTER` (`-10.81s`), and discrete `TABULAR_E0` across every undersaturated scenario (`-3.25s`, `-1.34s`, `-2.29s`, `-3.05s`; all $p_{\text{Holm}} < 10^{-4}$).
+- **H3 (`HeuristicEDFScheduler` Impact):** Confirmed on `S1–S4`. Decoupled EDF reduces delay (`35.01s -> 26.18s`), cuts $W_{\max}$ (`122.42s -> 73.70s`), and lowers starved vehicles (`52.75 -> 12.50`), whereas under unsustainable `S5_OVERLOAD_STRESS`, unmasked FRAP prioritizes clearing short queues (`109.24s` mean, `Wmax = 306.06s`) over round-robin fairness (`128.46s`, `Wmax = 243.61s`).
+- **H4 (Simplex Coverage vs. Specialists, `simplex_coverage.csv`):** Across `15` preference grid points on `VAL_SEEDS` (`S2_BALANCED`), zero-shot `PAIRWISE_FRAP_MORL` spans `29.43s–31.92s`, matching `SPECIALIST_BALANCED` (`31.67s`), `SPECIALIST_COMMUTER_PRIORITY` (`31.73s`), and `SPECIALIST_FREIGHT_PRIORITY` (`31.74s`), though trailing retrained `SPECIALIST_HEAVY_FREIGHT_PRIORITY` (`28.31s`).
+- **Null/Negative Comparison Against `DQN_E2` & `QUEUE_PRESSURE_PROXY`:** Continuous `DQN_E2` (`22.93s`) and instantaneous exact-queue `QUEUE_PRESSURE_PROXY` (`25.31s`) outperform tabular `PAIRWISE_FRAP_MORL` (`26.18s`) in `S1`, `S2`, and `S4` ($p_{\text{Holm}} \le 0.0025$; statistically tied with `QUEUE_PRESSURE_PROXY` on `S3_FREIGHT`: `+0.45s`, $p_{\text{Holm}} = 0.588$). Discrete state bucketing (`151–155` populated self-keys per profile) discards continuous queue-ratio precision that helps `DQN_E2` and avoids higher EDF intervention frequency (`27.92` vs. `5.67` for `DQN_E2`).
+
+### 3.3 Independent Eclipse SUMO Sublane Closed-Loop Validation (`fig_h6_sumo_cross_val.png`)
+![SUMO Sublane Closed-Loop Validation](../artifacts/runs/v6_sumo_clean/figures/fig_h6_sumo_cross_val.png)
+
+Evaluated zero-shot across `9` short `240s` SUMO `SL2015` episodes (`S1_2W_SURGE`, `S2_BALANCED`, `S3_FREIGHT` × `3` seeds) with `0` `shield_blocks` across all `45` runs:
+- `QUEUE_PRESSURE_PROXY`: **`41.71 ± 2.93s`** (`W95 = 74.67s`, `Wmax = 88.00s`, `0.399 veh/s`)
+- `FIXED`: `42.71 ± 2.26s` (`W95 = 74.36s`, `Wmax = 88.33s`, `0.395 veh/s`)
+- `DQN_E2`: `43.80 ± 3.36s` (`W95 = 79.90s`, `Wmax = 91.00s`, `0.393 veh/s`)
+- `PAIRWISE_FRAP_MORL`: `44.39 ± 2.90s` (`W95 = 82.44s`, `Wmax = 95.00s`, `0.395 veh/s`)
+- `TABULAR_E0`: `44.81 ± 2.55s` (`W95 = 84.75s`, `Wmax = 99.44s`, `0.387 veh/s`)
+
+**Honest H6 Outcome:** Closed-loop co-simulation confirms legal signal interoperability under microscopic Krauss + `SL2015` dynamics (`0` shield failures; `S2_BALANCED` `PAIRWISE_FRAP_MORL = 42.70s` matching `FIXED`), **but rejects unconditional sim-to-sim transfer superiority**: policies trained strictly on the synthetic 1-s mesoscopic simulator trail `QUEUE_PRESSURE_PROXY` and `FIXED` slightly under SUMO's continuous acceleration physics over short `240s` horizons.
+
+### 3.4 Edge Deployment & Conditional Counterfactuals (`v6.0.0`)
+- **`edge_policy_v6.json` (`194.9 KB`):** SHA256-verified fail-closed loader `V6EdgePolicyController` enforces `encoder_schema`, integrity hash fallback (`edge_fail_closed`), `heavy_freight_priority` (with alias parity verified against `'emergency_corridor'` at `25.95s` on `S2_BALANCED` seed `1`).
+- **Conditional Counterfactuals (`counterfactual_sample.json`):** `explain_morl_decision()` pairs algebraic value margins (`value_margin = 51.396793`) with uncertainty-propagated clearance intervals (`[p10, p50, p90] = [0.151s, 0.393s, 1.300s]`), explicitly marked conditional on the SUMO-fitted predictor and stored tabular Q-estimates.
+
+---
+
+## 4. Key Limitations & Future Work
+1. **No Real-World Empirical Calibration:** Without annotated roadside trajectory datasets, field validity remains untested.
+2. **Sim-to-Sim Transfer Gap:** Training or fine-tuning directly inside SUMO `SL2015` / domain randomization is required to bridge the gap observed in Stage 4 (`H6`).
+3. **Tabular Aliasing:** Expanding feature resolution or distilling interpretable rule trees from continuous `DQN_E2` may recover the `3.25s` synthetic delay gap without losing edge auditability.

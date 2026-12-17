@@ -1,6 +1,6 @@
-# Current Implementation Map (`Phase A2 / Gate 0`)
+# Current Implementation Map (`v6.0.0` Canonical Architecture)
 
-**Purpose:** Maps the runtime data flow, state/action schemas, RNG stream isolation, safety/fairness boundaries, and abstraction limits in the v5.0.0 working tree based on HEAD `1b72451` plus uncommitted changes. This is a source walkthrough, not an independent test or scientific validation report. See `artifacts/exploratory/worktree_snapshot.json` for the current file-hash/status snapshot.
+**Purpose:** Maps the completed modular `src/seepagerl/` runtime pipeline (Phases B–F), state/action schemas, RNG stream isolation, hardware safety vs. EDF fairness separation, SUMO Sublane integration, and immutable experiment outputs anchored in [`artifacts/runs/v6_sumo_clean/manifest.json`](../artifacts/runs/v6_sumo_clean/manifest.json). Legacy exploratory v5.0.0 scripts at repository root remain wrapped around the same C1 simulator for backward compatibility.
 
 ---
 
@@ -67,7 +67,8 @@ The following simulator internals do not enter the legacy state tuples or `Numpy
 
 This hidden-variable list does not mean the legacy policy has realistic detector inputs: it receives exact current queue counts, directional maximum waits, and other telemetry derived directly from simulator queues. Distinguish hidden future state from perfect current-state measurement when interpreting these results.
 
-### Abstraction Gaps Tracked Explicitly
-1. Discretized (`360` self / `480` pair) state tuples aggregate continuous vehicle ages, turn mix, and remaining lag credits, creating state aliasing relative to continuous `DQN_BASELINE` (quantified directly in `benchmark_results.csv`: DQN achieves `~0.78s–0.80s` lower delay in `S2/S3`, while Pairwise-FRAP matches or leads in `S1`, `S4`, and `S5`).
-2. `LegalPhaseShield` cleanly enforces hardware/conflict legality separately from `_compute_edf_mask_list`, which remains an empirical/heuristic wait scheduler in `rl_agent.py` (scheduled for `D4` separation into `HeuristicEDFScheduler`).
-3. Counterfactual attribution & tipping counts are mathematically exact *with respect to the stored Q-bank and parametric `T_clear` predictor*, rather than claiming field causal certainty.
+### Abstraction & Transfer Gaps Measured Empirically (`v6_sumo_clean`)
+1. **Discrete Tabular Bucketing vs. Continuous State (`DQN_E2`):** Discretized Pairwise-FRAP tuples (`151–155` populated self keys, `242–256` pair keys in `edge_policy_v6.json`) alias continuous queue ratios relative to 44-D `DQN_E2` (`22.93s` vs `26.18s` mean S1–S4 delay) and `QUEUE_PRESSURE_PROXY` (`25.31s`), trading delay margin for a `194.9 KB` inspectable JSON lookup with conditional counterfactual bounds.
+2. **Safety Shield vs. Heuristic EDF Separation:** `LegalPhaseShield` enforces hardware/conflict legality purely from `SignalState`, whereas `HeuristicEDFScheduler` (`src/seepagerl/control/fairness.py`) is an empirical wait-priority layer tracking `case_a_deadline_critical`, `case_b_lookahead`, and `case_c_infeasible_relaxation` events (`0` shield blocks in all evaluated runs).
+3. **Conditional Counterfactuals:** `explain_morl_decision()` (`src/seepagerl/analysis/counterfactual.py`) computes exact stored Q-table margins and `[p10, p50, p90]` seepage clearance intervals (`SeepageClearancePredictor`), explicitly flagged as conditional on the SUMO-calibrated predictor and Q-estimates rather than physical ground truth.
+4. **Sim-to-Sim Transfer Gap (`H6`):** Closed-loop Eclipse SUMO `1.29.0` Sublane (`SL2015`) execution confirms zero hardware legality violations across controllers (`41.71s–44.81s`), while showing that policies trained solely on the 1-s mesoscopic simulator lose their undersaturated synthetic margin over `QUEUE_PRESSURE_PROXY` (`41.71s`) and `FIXED` (`42.71s`) when transferred zero-shot to Krauss/sublane dynamics.

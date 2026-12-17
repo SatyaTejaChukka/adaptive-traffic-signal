@@ -1,5 +1,7 @@
 # Master Implementation, Frontend Enhancement, and Research Execution Plan
 
+> **Superseded Notice (`v6.0.0`):** Superseded by [`docs/system_architecture_and_components.md`](../docs/system_architecture_and_components.md) and [`improvements/agent_execution_work_plan.md`](agent_execution_work_plan.md) (Phases A–G completed with `artifacts/runs/v6_sumo_clean/`).
+
 **Project:** SeepageRL — Zero-Retraining Multi-Objective Traffic Signal Control for Heterogeneous Seepage Traffic  
 **Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
 **Status:** Executed & Superseded by `v5.0.0` (`Seepage-Pairwise-FRAP-EDF` 4-Phase Unified Console, Dec 17, 2026)  

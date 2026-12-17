@@ -1,9 +1,7 @@
 # Product Requirements Document (PRD): Zero-Retraining Multi-Objective Traffic Signal Control for Heterogeneous Seepage Traffic
 
 **Project Repository:** `SatyaTejaChukka/adaptive-traffic-signal`  
-**Document Version:** 5.0.0 (`Seepage-Pairwise-FRAP-EDF` 4-Phase Unified Architecture)  
-**Proposed Paper Title:** *Zero-Retraining Multi-Objective Traffic Signal Control for Heterogeneous Seepage Traffic via Physics-Informed Pairwise-FRAP Q-Learning and Exact Counterfactual Introspection*  
-**Target Venues:** IEEE Transactions on Intelligent Transportation Systems (T-ITS) / Transportation Research Part C  
+**Document Version:** `5.0.0` historical design specification (see [`docs/paper_manuscript.md`](paper_manuscript.md) and [`docs/research_decisions.md`](research_decisions.md) for the canonical `v6.0.0` scientific claims and verified `artifacts/runs/v6_sumo_clean/` results)  
 
 ---
 
