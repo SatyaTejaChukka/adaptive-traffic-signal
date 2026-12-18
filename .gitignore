@@ -27,6 +27,10 @@ artifacts/sumo_gui_runs/
 artifacts/tb/
 artifacts/datasets/
 artifacts/rrds/
+artifacts/runs_catalog.parquet
+artifacts/runs/*
+!artifacts/runs/v6_sumo_clean/
+!artifacts/runs/v2_phase0_gate/
 checkpoints/
 wandb/
 mlruns/

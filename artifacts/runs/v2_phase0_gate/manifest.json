@@ -1,0 +1,150 @@
+{
+  "schema_version": "2.0.0",
+  "run_id": "v2_phase0_gate",
+  "phase": "phase0",
+  "status": "completed",
+  "started_iso": "2026-12-18T16:14:01+0530",
+  "finished_iso": "2026-12-18T16:14:23+0530",
+  "duration_sec": 17.036,
+  "command": "python -m seepage_gen.calibration_gate --run-id v2_phase0_gate",
+  "git": {
+    "head_commit": "ece0020c651fd27542e35300c5d65d9ce34fabec",
+    "branch": "main",
+    "working_tree_dirty": true
+  },
+  "dataset": {
+    "dataset_id": "phase0_calib_probe",
+    "dataset_sha256": ""
+  },
+  "dependencies": {
+    "python": "3.13.17",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "scipy": "1.18.1",
+    "torch": "2.11.0+cu128",
+    "torchrl": "0.15.0",
+    "gymnasium": "1.4.0",
+    "libsumo": "1.29.0",
+    "traci": "1.29.0",
+    "zarr": "3.4.2",
+    "minari": "0.6.0",
+    "polars": "2.2.0",
+    "duckdb": "2.0.1",
+    "plotly": "7.2.0",
+    "tensorboard": "2.22.0",
+    "wandb": "0.31.3",
+    "safetensors": "0.8.0",
+    "dvc": "3.67.1",
+    "rerun": "unavailable",
+    "viser": "1.1.1",
+    "rliable": "installed",
+    "cuda_available": "True",
+    "cuda_device": "NVIDIA GeForce RTX 3050 Laptop GPU"
+  },
+  "summary_metrics": {
+    "eval_iqm_att": NaN,
+    "w95_sec": NaN,
+    "spillback_rate": 0.0,
+    "cm_violation": 0.0,
+    "gate_passed": true,
+    "max_rel_error": 0.0204,
+    "min_sqv": 0.9706
+  },
+  "source_sha256": {
+    "config.py": "dcedcb6b7bfdd4c470e00169e7bfe9436883eaf8298e7652f1eafd56d3e85a86",
+    "pyproject.toml": "459d404b3af83605e80825469fc3e3c869111b575d02c3f32ccfa715cf9a65df",
+    "src/seepagerl/__init__.py": "21feb8bdcb7aca3db6caa35145033570d01e39a924c5e9707d88bc0ed9bf4e98",
+    "src/seepagerl/analysis/__init__.py": "2107cf0720ca62b51cc04a4e63209303a70280371da668db66df48ae4e6f9eef",
+    "src/seepagerl/analysis/counterfactual.py": "0a1d0af99cdf06151604def0eefab815948443c4605550012d421b52e7ba73f2",
+    "src/seepagerl/analysis/figures.py": "8612c4ce422ebf7865fe69fb7d650dc1ed30b1f254647e4aabc1bcb62e40c622",
+    "src/seepagerl/analysis/statistics.py": "2ab9d686de2e38663356117c526e1fcff769ec1283ad29275001c23a71efa9c5",
+    "src/seepagerl/config/__init__.py": "aa7f5471f4614a441d1265ac0fec94c7b9b9738ab0e1446a41468087f119c9b5",
+    "src/seepagerl/config/schema.py": "d8faf5eb13064e5a71421beb620846cbf5a0b10378ba80cf51f7122a2e48e17c",
+    "src/seepagerl/control/__init__.py": "7dc8767c4a76b0ea0b130c839427c0da79db466fb30dd50fd673f428a4fc9c11",
+    "src/seepagerl/control/baselines.py": "382b9ba6c6c9b4f40c6e75c2db6286bdb572024918dcd1c3da8236619b70fbd2",
+    "src/seepagerl/control/fairness.py": "f78d48f1a829abad0acdb4a9ec3f55fe2f18dfbc624862732556e06b267a5472",
+    "src/seepagerl/control/features.py": "a46111ed4f3588d3fb309220a61b5b46039ccca76d7377f4bf0359db40cbb390",
+    "src/seepagerl/control/interfaces.py": "f4384fef36d57b84126c6f9ff6101df673bf0c9eced2916e989b3d1cebc0097d",
+    "src/seepagerl/control/morl.py": "0f9069d8315d5166ad256ee1401eaf0e7257161e08134ff4bb4501c15d159ad5",
+    "src/seepagerl/control/objectives.py": "df9d7eb8020e53c172535b63be55bd3e06368156543d7a05092100a6b37c70c4",
+    "src/seepagerl/control/shield.py": "f33fcfa0f6cf31ef4fdf6ee2369b005a9e2109f8746afd77a37afa01af9ff628",
+    "src/seepagerl/environment/__init__.py": "ac91a5549e6aebe51776e04a1dede3b93953e78ebe1c608612ddb1f283cbd90d",
+    "src/seepagerl/environment/arrivals.py": "1a3e6121e4e3454ae6b865b38a9c6806fc6128bc418fe40a4989389f09445a3e",
+    "src/seepagerl/environment/discharge.py": "b1ed2620f90ce0111b3eaaa4f1136611d9cae74126e54b38f7bd66f73c5f6b5b",
+    "src/seepagerl/environment/metrics.py": "fe9bcd3f8ccbc7c589c613232d2a972131292a2f0541378b8b3c07187f179944",
+    "src/seepagerl/environment/observation.py": "fd1d783c1aef59a57bd497b29e8599cabebd3f8d70a26d11675ccf5d9f27ded4",
+    "src/seepagerl/environment/signal.py": "e7b65697113701c9ed97f15f1863485a58c0a9d0851212af4bf532da8c0b7305",
+    "src/seepagerl/environment/simulator.py": "1135185556b1e9c59052c2698009047ca43d337f99f0b72d7dfb108547918fa2",
+    "src/seepagerl/environment/types.py": "1d7531a5f073a1810a87400c28c4fe5806f483ceee7e79a99e4bfa91694eeb4f",
+    "src/seepagerl/experiments/__init__.py": "d78f124a8adfcca70aa5888b8418877e5539d4a956aa3a995db7448bf580cd6c",
+    "src/seepagerl/experiments/evaluate.py": "77a6dfbe6e27e973015fdb309d650c777c8a08af7d44f3f7aa1c1f112751b9f2",
+    "src/seepagerl/experiments/manifest.py": "04d9ef1159ba5f5308a9cc404b9cdb4d55c5f915d83d6d113fbc9c7c70fe0ad0",
+    "src/seepagerl/experiments/protocol.py": "b0a2ef2b1690af4e279c08aa89946a28d405c6b05f7e7aaa7553f96f601e647d",
+    "src/seepagerl/experiments/run.py": "88f2f05cfc04a9c9ba21193ac40312bd6414814067699c881e4948bb456f31af",
+    "src/seepagerl/experiments/train.py": "8a9102280bbc6dbe6944e913ce0c8e02ca5c4695efc5803eb1dd6e1fd1b58cc9",
+    "src/seepagerl/model/__init__.py": "efc15e7dada833902916519c800acd4aa66b51c477f9e7fac4331e5d1ef31a65",
+    "src/seepagerl/model/calibration.py": "0d78fda63718dc48f7caaaeb7f02312b909eafada0daa4998edd10dec79f1488",
+    "src/seepagerl/model/seepage.py": "02089c73ad9ba4a4f6bd301169ab30c1c4c1ea6665062e806657f6419bc03e7b",
+    "src/seepagerl/model/validation.py": "da32439747830fa52b554ff583f25f857797a693f25566ce6777d73251e513c0",
+    "src/seepagerl/v2/__init__.py": "02918287c331749669816e2fcc1fcc543a76b63a41b95bc76b932a1dcb889d90",
+    "src/seepagerl/v2/observability.py": "08a7c025dea821b306381247ced873298f05f6f1eb552d5ff03829fe28bf368d",
+    "src/seepagerl/v2/versioning.py": "4786da7b3265a9abbca7fb57799e580a0d2236e929d0b0a2f02d7ead66a7acbe",
+    "src/seepage_gen/__init__.py": "acee481d319706535e2670a768ac869199423171347d1d1bd85771f9d7f1087c",
+    "src/seepage_gen/calibration_gate.py": "c27b927b2f39b80f1b0d9f215bdd3f6a49c1603e561ae97e01e0af9868618f96",
+    "src/seepage_gen/networks.py": "1c64404a11a5600c44c0c6de66a6e296bb8621b5cc465d1d1b389c2b05c774ac",
+    "src/seepage_gen/sumo_env.py": "355bbe9700c13968582e9bc15b9aabae530b153486877ae8d076f19df67c77fb",
+    "configs/literature_parameters.json": "547dc228606850b69367dd05d7f2b47425acdf4270ec71c256c61c7221d2f230",
+    "configs/v2_calibration_anchors.json": "be9870e2eb27b88686367df281d890819304dc0e110df175b0e3f96c9a08e5ee"
+  },
+  "output_sha256": {
+    "config_snapshot.json": "83e9da89ee53856dff9650327a974223116381de655418dfbf161a7652ce3797",
+    "phase0_calibration_report.json": "9245973a638d60e6bfd96d3a8924e12039672770ace2c2961600b72d489b3c61",
+    "train_scalars.parquet": "bf17a3277c9a561f51527a753852188e03de2a5270296cca1fd7d04acc790fba",
+    "wandb/run-20261218_161408-mg5890sd/files/requirements.txt": "08a7a2fc11514d5939673b7fbbd637e3a38334b38e893eb8870de37de0af69d4",
+    "wandb/run-20261218_161408-mg5890sd/files/wandb-metadata.json": "54f9c1d5d87f99cb4d87f84e7c73cbdd4e7c0374c24ec9fe604aa96b5c8a0a7b",
+    "wandb/run-20261218_161408-mg5890sd/logs/debug-internal.log": "b6f029995be2af084b14dfcf3cc9b4c974ac09ee7948cb7504b46d6e9fc10e35",
+    "wandb/run-20261218_161408-mg5890sd/logs/debug.log": "e0e9d7948041bb8e1f2e22fb2005bfedaeab52d7b8d061f436709bcb18e30dbb",
+    "wandb/run-20261218_161408-mg5890sd/run-mg5890sd.wandb": "ab8879c80aaf6146cf198cc2fc3178d1fa598c892078b6d7ef2bcfdb231f1f8d",
+    "wandb/run-20261218_161408-mg5890sd/run-mg5890sd.wandb.syncstate": "ccde3d753579b6034fe0294561ad95a6d90f8b7c7c905d88f65cc8ee2976dc69"
+  },
+  "tb_dir": "artifacts/tb/v2_phase0_gate",
+  "extra": {
+    "stress_summary": {
+      "num_workers": 4,
+      "total_episodes": 100,
+      "total_worker_rss_mb": 402.95,
+      "wall_sec": 4.296,
+      "workers": [
+        {
+          "worker_id": 0,
+          "episodes": 25,
+          "rl_steps": 150,
+          "elapsed_sec": 2.082,
+          "rss_mb": 100.43
+        },
+        {
+          "worker_id": 1,
+          "episodes": 25,
+          "rl_steps": 150,
+          "elapsed_sec": 2.041,
+          "rss_mb": 100.6
+        },
+        {
+          "worker_id": 2,
+          "episodes": 25,
+          "rl_steps": 150,
+          "elapsed_sec": 2.04,
+          "rss_mb": 100.82
+        },
+        {
+          "worker_id": 3,
+          "episodes": 25,
+          "rl_steps": 150,
+          "elapsed_sec": 2.008,
+          "rss_mb": 101.1
+        }
+      ]
+    }
+  }
+}

@@ -6,5 +6,6 @@
 - **Strict Limitation:** Cross-simulator alignment against SUMO Sublane establishes **independent cross-model verification**, not field calibration or real-world deployment proof. Any future external field dataset added under `data/raw/` must document source, license, collection site, and disjoint train/validation/test splits here before training or calibration scripts read it.
 
 ## Folder Policy
-- `configs/literature_parameters.json`: Published parameter priors, physical units, and SUMO `vType` physical dimensions/sublane settings (`MIT` project configuration).
-- `artifacts/runs/<run_id>/`: Versioned calibration fits, cross-model validation reports, and experiment run bundles with full source/seed manifests.
+- `configs/literature_parameters.json`: Published `v6` parameter priors, physical units, and SUMO `vType` specifications (`MIT` project configuration).
+- `configs/v2_calibration_anchors.json`: Verified SUMO `1.29.0` `HBEFA4` emission classes, `Indo-HCM (2017)` Ch. 6 $SF_0(w)$ capacity targets, and published Chennai/pNEUMA reference bands (raw trajectory CSVs are not stored under `data/raw/`).
+- `artifacts/runs/<run_id>/`: Versioned calibration fits, cross-model validation reports, and experiment run bundles with full source/seed manifests (`artifacts/runs_catalog.parquet`).

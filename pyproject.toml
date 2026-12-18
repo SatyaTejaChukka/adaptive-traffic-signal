@@ -60,6 +60,8 @@ packages = [
     "seepagerl.model",
     "seepagerl.analysis",
     "seepagerl.experiments",
+    "seepagerl.v2",
+    "seepage_gen",
 ]
 py-modules = [
     "config",
@@ -77,6 +79,7 @@ py-modules = [
 
 [tool.setuptools.package-dir]
 seepagerl = "src/seepagerl"
+seepage_gen = "src/seepage_gen"
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]

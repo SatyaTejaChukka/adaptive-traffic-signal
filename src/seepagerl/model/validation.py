@@ -22,17 +22,25 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 
 def _require_sumo_stack() -> Tuple[Any, Any]:
-    """Import SUMO's bundled Python tools without requiring a separate PyPI shim."""
+    """Import SUMO's Python tools without shadowing PyPI ``libsumo`` in site-packages."""
     sumo_home = os.environ.get("SUMO_HOME")
     if not sumo_home:
         sumo_binary = shutil.which("sumo")
         if sumo_binary:
             sumo_home = str(Path(sumo_binary).resolve().parent.parent)
             os.environ["SUMO_HOME"] = sumo_home
+
+    try:
+        import sumolib  # type: ignore
+        import traci  # type: ignore
+        return sumolib, traci
+    except ImportError:
+        pass
+
     if sumo_home:
         tools_dir = str(Path(sumo_home).expanduser() / "tools")
         if Path(tools_dir).is_dir() and tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
+            sys.path.append(tools_dir)
 
     try:
         import sumolib  # type: ignore

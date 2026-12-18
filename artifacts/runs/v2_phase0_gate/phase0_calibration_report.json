@@ -1,0 +1,97 @@
+{
+  "run_id": "v2_phase0_gate",
+  "gate_passed": true,
+  "max_rel_error": 0.0204,
+  "min_sqv": 0.9706,
+  "geh_pass_fraction": 1.0,
+  "min_frontal_2w_seepage_ratio": 0.1349,
+  "width_results": [
+    {
+      "width_m": 3.5,
+      "lateral_resolution_m": 0.5,
+      "indo_hcm_sf_pcu_hr": 2205.0,
+      "sumo_sf_pcu_hr": 2160.0,
+      "rel_error": 0.0204,
+      "geh": 0.963,
+      "sqv": 0.9706,
+      "frontal_2w_seepage_ratio": 0.1349,
+      "discharged_vehicles": 15,
+      "window_sec": 22.0,
+      "mean_co2_mg_per_s": 50051.08,
+      "mean_pmx_mg_per_s": 14.659
+    },
+    {
+      "width_m": 7.0,
+      "lateral_resolution_m": 0.5,
+      "indo_hcm_sf_pcu_hr": 5040.0,
+      "sumo_sf_pcu_hr": 4990.91,
+      "rel_error": 0.0097,
+      "geh": 0.693,
+      "sqv": 0.9786,
+      "frontal_2w_seepage_ratio": 0.1996,
+      "discharged_vehicles": 37,
+      "window_sec": 22.0,
+      "mean_co2_mg_per_s": 109770.53,
+      "mean_pmx_mg_per_s": 27.412
+    }
+  ],
+  "diagnostic_width_results": [
+    {
+      "width_m": 10.5,
+      "lateral_resolution_m": 0.5,
+      "indo_hcm_sf_pcu_hr": 5355.0,
+      "sumo_sf_pcu_hr": 8885.45,
+      "rel_error": 0.6593,
+      "geh": 41.839,
+      "sqv": 0.3959,
+      "frontal_2w_seepage_ratio": 0.1951,
+      "discharged_vehicles": 62,
+      "window_sec": 22.0,
+      "mean_co2_mg_per_s": 186173.03,
+      "mean_pmx_mg_per_s": 38.415
+    }
+  ],
+  "stress_summary": {
+    "num_workers": 4,
+    "total_episodes": 100,
+    "total_worker_rss_mb": 402.95,
+    "wall_sec": 4.296,
+    "workers": [
+      {
+        "worker_id": 0,
+        "episodes": 25,
+        "rl_steps": 150,
+        "elapsed_sec": 2.082,
+        "rss_mb": 100.43
+      },
+      {
+        "worker_id": 1,
+        "episodes": 25,
+        "rl_steps": 150,
+        "elapsed_sec": 2.041,
+        "rss_mb": 100.6
+      },
+      {
+        "worker_id": 2,
+        "episodes": 25,
+        "rl_steps": 150,
+        "elapsed_sec": 2.04,
+        "rss_mb": 100.82
+      },
+      {
+        "worker_id": 3,
+        "episodes": 25,
+        "rl_steps": 150,
+        "elapsed_sec": 2.008,
+        "rss_mb": 101.1
+      }
+    ]
+  },
+  "monitoring_commands": {
+    "tensorboard": "tensorboard --logdir artifacts/tb --port 6006",
+    "tensorboard_url": "http://localhost:6006",
+    "wandb_sync_if_offline": "wandb sync artifacts/runs/v2_phase0_gate/wandb/offline-run-*",
+    "wandb_project": "seepagerl-v2",
+    "duckdb_catalog": "python -c \"import duckdb; print(duckdb.sql(\\\"SELECT run_id, phase, status, git_commit, dataset_id, eval_iqm_att, gate_passed FROM 'artifacts/runs_catalog.parquet' ORDER BY finished_iso DESC\\\").df())\""
+  }
+}

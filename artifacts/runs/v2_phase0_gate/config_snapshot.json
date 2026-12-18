@@ -1,0 +1,13 @@
+{
+  "phase": "phase0_calibration_gate",
+  "widths_m": [
+    3.5,
+    7.0
+  ],
+  "diagnostic_widths_m": [
+    10.5
+  ],
+  "lateral_resolution_m": 0.5,
+  "stress_workers": 4,
+  "stress_episodes_per_worker": 25
+}
