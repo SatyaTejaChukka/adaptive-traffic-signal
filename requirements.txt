@@ -1,7 +1,41 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+# Core Simulator, Numerics & UI
 numpy>=1.24
 pandas>=2.0
 scipy>=1.10
 matplotlib>=3.7
 pygame>=2.5
+scikit-learn>=1.5
+
+# Lint & Tests
 pytest>=7.4
 ruff>=0.5
+
+# Eclipse SUMO Sublane (SL2015) & In-Process Libsumo
+eclipse-sumo>=1.29.0
+sumo-data>=1.29.0
+traci>=1.29.0
+sumolib>=1.29.0
+libsumo>=1.29.0
+
+# PyTorch CUDA + Vectorized RL & Offline Corpus (SeepageWM-CalQL v2)
+torch==2.11.0+cu128; platform_system == "Windows"
+torch>=2.11.0; platform_system != "Windows"
+tensordict>=0.15.2,<0.16.0
+torchrl>=0.15.0
+gymnasium>=1.0
+zarr>=3.0
+minari>=0.5
+
+# Fast Data QA, Visualization, Telemetry & Statistical Evaluation
+polars>=1.0
+duckdb>=1.1
+plotly>=5.20
+tensorboard>=2.18
+wandb>=0.18
+rerun-sdk>=0.20
+pyarrow>=23.0,<24
+viser>=1.0
+pyzmq>=26.0
+rliable>=1.1

@@ -26,6 +26,23 @@ sumo = [
     "eclipse-sumo>=1.29",
     "traci>=1.29",
     "sumolib>=1.29",
+    "libsumo>=1.29",
+]
+v2 = [
+    "gymnasium>=1.0",
+    "scikit-learn>=1.5",
+    "zarr>=3.0",
+    "minari>=0.5",
+    "polars>=1.0",
+    "duckdb>=1.1",
+    "plotly>=5.20",
+    "tensorboard>=2.18",
+    "wandb>=0.18",
+    "rerun-sdk>=0.20",
+    "pyarrow>=23.0,<24",
+    "viser>=1.0",
+    "pyzmq>=26.0",
+    "rliable>=1.1",
 ]
 
 [project.scripts]
