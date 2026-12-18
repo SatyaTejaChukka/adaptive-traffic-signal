@@ -208,12 +208,42 @@ def apply_redo_reset(
     model: Any,
     dormant_threshold: float = 0.15,
     observed_dormant_ratio: float = 0.0,
+    dormant_masks: Optional[Mapping[str, Any]] = None,
 ) -> int:
-    """Trigger selective ReDo orthogonal/Kaiming reset on linear layers when dormant ratio exceeds threshold."""
+    """Trigger selective ReDo neuron reset when dormant ratio exceeds threshold.
+
+    When ``dormant_masks`` (mapping module name -> boolean mask of dormant units) is
+    provided, only dormant output rows of the matching ``nn.Linear`` layer and their
+    outgoing columns in the next ``nn.Linear`` layer are reset per Sokar et al. (ICML 2023).
+    """
+    import torch
     import torch.nn as nn
 
-    if observed_dormant_ratio <= dormant_threshold:
+    if observed_dormant_ratio <= dormant_threshold and not dormant_masks:
         return 0
+    if dormant_masks:
+        linear_mods = [(name, mod) for name, mod in model.named_modules() if isinstance(mod, nn.Linear)]
+        reset_units = 0
+        with torch.no_grad():
+            for idx, (name, mod) in enumerate(linear_mods):
+                mask = dormant_masks.get(name)
+                if mask is None:
+                    continue
+                m_bool = torch.as_tensor(mask, dtype=torch.bool, device=mod.weight.device).reshape(-1)
+                if m_bool.numel() != mod.weight.shape[0] or not bool(m_bool.any()):
+                    continue
+                fan_in = mod.weight.shape[1]
+                bound = math.sqrt(6.0 / max(1, fan_in))
+                mod.weight[m_bool] = torch.empty_like(mod.weight[m_bool]).uniform_(-bound, bound)
+                if mod.bias is not None:
+                    mod.bias[m_bool] = 0.0
+                if idx + 1 < len(linear_mods):
+                    next_mod = linear_mods[idx + 1][1]
+                    if next_mod.weight.shape[1] == m_bool.numel():
+                        next_mod.weight[:, m_bool] = 0.0
+                reset_units += int(m_bool.sum().item())
+        return reset_units
+
     reset_layers = 0
     for mod in model.modules():
         if isinstance(mod, nn.Linear) and min(mod.weight.shape) >= 4:

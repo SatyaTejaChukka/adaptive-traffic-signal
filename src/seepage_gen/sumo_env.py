@@ -168,6 +168,11 @@ class SeepageLibsumoEnv(gym.Env):
         self._edge_lengths: Dict[str, float] = {}
         self._sim_time_sec = 0.0
         self._shield_interventions = 0
+        self._episode_departed = 0
+        self._episode_arrived = 0
+        self._incidents: List[Dict[str, Any]] = []
+        self._active_incident_lanes: set[str] = set()
+        self._incident_orig_speeds: Dict[str, float] = {}
         self._obs_rng = np.random.default_rng(self.base_seed + 9001)
         self._neighbor_adj = self._build_neighbor_matrix()
 
@@ -243,8 +248,8 @@ class SeepageLibsumoEnv(gym.Env):
     def _write_sumocfg(self, route_path: Path) -> None:
         cfg_xml = f"""<configuration>
     <input>
-        <net-file value="{self.net_spec.net_path.name}"/>
-        <route-files value="{route_path.name}"/>
+        <net-file value="{self.net_spec.net_path.resolve()}"/>
+        <route-files value="{route_path.resolve()}"/>
     </input>
     <time>
         <begin value="0"/>
@@ -270,6 +275,13 @@ class SeepageLibsumoEnv(gym.Env):
         self._obs_rng = np.random.default_rng(ep_seed + 9001)
         self._sim_time_sec = 0.0
         self._shield_interventions = 0
+        self._episode_departed = 0
+        self._episode_arrived = 0
+        self._incidents = list((options or {}).get("incidents", []))
+        self._active_incident_lanes = set()
+        self._incident_orig_speeds = {}
+        if options and "detector_noise" in options:
+            self.detector_noise = dict(options["detector_noise"] or {})
 
         route_override = (options or {}).get("route_file")
         if route_override is not None:
@@ -321,7 +333,7 @@ class SeepageLibsumoEnv(gym.Env):
             "obs_batch": obs_batch,
             "action_mask": masks[0] if self.num_junctions == 1 else masks,
             "action_mask_batch": masks,
-            "neighbor_indices": self._neighbor_adj,
+            "neighbor_indices": self._neighbor_adj.copy(),
             "sim_time_sec": self._sim_time_sec,
             "shield_interventions": self._shield_interventions,
             "junction_metrics": raw_info,
@@ -480,8 +492,8 @@ class SeepageLibsumoEnv(gym.Env):
                 total_in_q_pcu += st["q_pcu"]
                 total_stopped_pcu_wait += st["stopped_pcu_wait"]
 
-            obs_batch[j_idx, 56] = float(sig.green_elapsed_sec) / 16.0
-            obs_batch[j_idx, 57] = float(max_opp_wait) / STARVATION_WAIT_THRESHOLD
+            obs_batch[j_idx, 56] = float(np.clip(float(sig.green_elapsed_sec) / 16.0, 0.0, 10.0))
+            obs_batch[j_idx, 57] = float(np.clip(float(max_opp_wait) / STARVATION_WAIT_THRESHOLD, 0.0, 10.0))
             obs_batch[j_idx, 58] = float(np.clip(max_out_occ, 0.0, 1.0))
             obs_batch[j_idx, 59] = 1.0 if max_opp_wait >= STARVATION_WAIT_THRESHOLD else 0.0
 
@@ -536,10 +548,13 @@ class SeepageLibsumoEnv(gym.Env):
         starve_hits = {jid: 0 for jid in self.net_spec.junction_order}
 
         for _sec in range(self._secs_per_rl_step):
+            self._update_incidents(self._sim_time_sec)
             self._apply_tls_states()
             for _sub in range(self._substeps_per_sec):
                 self._libsumo.simulationStep()
                 self._sim_time_sec += self.step_length_sec
+                self._episode_departed += int(self._libsumo.simulation.getDepartedNumber())
+                self._episode_arrived += int(self._libsumo.simulation.getArrivedNumber())
                 for jid, rt in self._runtimes.items():
                     for in_eid in rt.spec.in_edges.values():
                         co2_mg_by_j[jid] += float(self._libsumo.edge.getCO2Emission(in_eid)) * self.step_length_sec
@@ -606,14 +621,40 @@ class SeepageLibsumoEnv(gym.Env):
             "reward_vec_batch": reward_vec,
             "cmdp_cost_vec": cmdp_cost_vec[0] if self.num_junctions == 1 else cmdp_cost_vec,
             "cmdp_cost_vec_batch": cmdp_cost_vec,
-            "neighbor_indices": self._neighbor_adj,
+            "neighbor_indices": self._neighbor_adj.copy(),
             "co2_mg_by_junction": co2_mg_by_j,
             "pmx_mg_by_junction": pmx_mg_by_j,
             "sim_time_sec": self._sim_time_sec,
+            "episode_departed": self._episode_departed,
+            "episode_arrived": self._episode_arrived,
+            "active_incidents": len(self._active_incident_lanes),
             "shield_interventions": self._shield_interventions,
             "junction_metrics": raw_info,
         }
         return obs_out, scalar_reward, terminated, truncated, info
+
+    def _update_incidents(self, sim_t: float) -> None:
+        if not self._incidents:
+            return
+        should_block: set[str] = set()
+        for inc in self._incidents:
+            if float(inc["start_sec"]) <= sim_t < float(inc["end_sec"]):
+                should_block.add(str(inc["lane_id"]))
+        for lid in should_block - self._active_incident_lanes:
+            try:
+                if lid not in self._incident_orig_speeds:
+                    self._incident_orig_speeds[lid] = float(self._libsumo.lane.getMaxSpeed(lid))
+                # Bottleneck speed preserves SUMO departLane permissions while forcing sublane weaving/queues
+                self._libsumo.lane.setMaxSpeed(lid, 0.2)
+                self._active_incident_lanes.add(lid)
+            except Exception:
+                pass
+        for lid in list(self._active_incident_lanes - should_block):
+            try:
+                self._libsumo.lane.setMaxSpeed(lid, self._incident_orig_speeds.get(lid, 16.0))
+            except Exception:
+                pass
+            self._active_incident_lanes.discard(lid)
 
     def close(self) -> None:
         if self._sim_active:

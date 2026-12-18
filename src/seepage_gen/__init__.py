@@ -42,6 +42,13 @@ def ensure_clean_libsumo_env() -> str:
 def import_libsumo():
     """Safely import PyPI ``libsumo`` on Windows/Linux after clearing ``SUMO\\tools``."""
     ensure_clean_libsumo_env()
+    # On Windows, pyarrow submodules must bind Arrow DLLs before libsumo modifies DLL paths.
+    try:
+        import pyarrow  # noqa: F401
+        import pyarrow.dataset  # noqa: F401
+        import pyarrow.parquet  # noqa: F401
+    except ImportError:
+        pass
     import libsumo  # type: ignore
 
     return libsumo

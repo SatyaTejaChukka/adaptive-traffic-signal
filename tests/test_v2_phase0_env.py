@@ -128,6 +128,10 @@ def test_libsumo_env_topologies_observations_and_shield(topology_id: str, expect
     from seepage_gen import ensure_clean_libsumo_env
 
     ensure_clean_libsumo_env()
+    try:
+        import pyarrow  # noqa: F401
+    except ImportError:
+        pass
     pytest.importorskip("libsumo")
     pytest.importorskip("gymnasium")
     pytest.importorskip("gymnasium")
@@ -182,6 +186,10 @@ def test_libsumo_saturation_and_4worker_parallel_reloads() -> None:
     from seepage_gen import ensure_clean_libsumo_env
 
     ensure_clean_libsumo_env()
+    try:
+        import pyarrow  # noqa: F401
+    except ImportError:
+        pass
     pytest.importorskip("libsumo")
     pytest.importorskip("gymnasium")
 
@@ -193,3 +201,55 @@ def test_libsumo_saturation_and_4worker_parallel_reloads() -> None:
     stress = run_parallel_reload_stress_test(num_workers=4, episodes_per_worker=4, topology_id="E1_ISO_SYMM")
     assert stress["total_episodes"] == 16
     assert 0.0 < stress["total_worker_rss_mb"] < 3500.0
+
+
+def test_gymnasium_check_env_external_route_and_trex_incident(tmp_path: Path) -> None:
+    from seepage_gen import ensure_clean_libsumo_env
+
+    ensure_clean_libsumo_env()
+    try:
+        import pyarrow  # noqa: F401
+    except ImportError:
+        pass
+    pytest.importorskip("libsumo")
+    gym = pytest.importorskip("gymnasium")
+    from gymnasium.utils.env_checker import check_env
+    from seepage_gen.sumo_env import SeepageLibsumoEnv
+
+    assert gym is not None
+    for topo in ("E1_ISO_SYMM", "E3_CORRIDOR_2X2"):
+        env = SeepageLibsumoEnv(topology_id=topo, sim_duration_sec=30.0, strict_shield=False, seed=31)
+        try:
+            check_env(env, skip_render_check=True)
+        finally:
+            env.close()
+
+    ext_dir = tmp_path / "external_routes"
+    ext_dir.mkdir()
+    ext_route = ext_dir / "custom.rou.xml"
+    from seepage_gen.networks import build_vtype_xml, load_v2_anchors
+
+    anchors = load_v2_anchors()
+    ext_route.write_text(
+        "<routes>\n"
+        + build_vtype_xml(anchors)
+        + '\n    <route id="r_NS" edges="N_in S_out"/>\n'
+        + '    <vehicle id="vx0" type="moto_2w" route="r_NS" depart="0.5" departLane="best" departPos="free" departSpeed="0"/>\n'
+        + "</routes>\n",
+        encoding="utf-8",
+    )
+    env2 = SeepageLibsumoEnv(topology_id="E1_ISO_SYMM", approach_width_m=3.5, sim_duration_sec=30.0, seed=9)
+    try:
+        _obs, info = env2.reset(
+            seed=9,
+            options={
+                "route_file": ext_route,
+                "incidents": [{"lane_id": "N_in_0", "start_sec": 0.0, "end_sec": 15.0}],
+            },
+        )
+        _obs, _r, _t, _tr, info1 = env2.step(0)
+        assert info1["active_incidents"] == 1
+        _obs, _r, _t, _tr, info2 = env2.step(0)
+        assert info2["active_incidents"] == 0
+    finally:
+        env2.close()
