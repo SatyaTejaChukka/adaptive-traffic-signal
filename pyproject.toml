@@ -38,6 +38,8 @@ v2 = [
     "plotly>=5.20",
     "tensorboard>=2.18",
     "wandb>=0.18",
+    "safetensors>=0.4",
+    "dvc>=3.0",
     "rerun-sdk>=0.20",
     "pyarrow>=23.0,<24",
     "viser>=1.0",
@@ -71,7 +73,6 @@ py-modules = [
     "run_experiments",
     "plot_paper_figures",
     "reproduce",
-    "sumo_simulation",
 ]
 
 [tool.setuptools.package-dir]

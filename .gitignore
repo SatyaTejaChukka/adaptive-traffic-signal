@@ -24,3 +24,11 @@ dist/
 results/
 artifacts/sumo_gui/
 artifacts/sumo_gui_runs/
+artifacts/tb/
+artifacts/datasets/
+artifacts/rrds/
+checkpoints/
+wandb/
+mlruns/
+.dvc/tmp/
+.dvc/cache/
